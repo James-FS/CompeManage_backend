@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -76,6 +77,7 @@ type AwardAuditDetailResp struct {
 	TeamName          string    `json:"team_name"`
 	Teammates         []gin.H   `json:"teammates"`
 	CertImage         string    `json:"cert_image"`
+	ProofURLs         []string  `json:"proof_urls,omitempty"`
 	SubmitTime        string    `json:"submit_time"`
 	Status            int       `json:"status"`
 	RejectReason      string    `json:"reject_reason"`
@@ -93,6 +95,8 @@ func mapAwardStatusToInt(status string) int {
 		return 1
 	case "rejected":
 		return 2
+	case awardStatusWithdrawn:
+		return 3
 	default:
 		return 0
 	}
@@ -104,6 +108,8 @@ func mapAwardStatusFromInt(status int) string {
 		return "approved"
 	case 2:
 		return "rejected"
+	case 3:
+		return awardStatusWithdrawn
 	default:
 		return "draft"
 	}
@@ -566,9 +572,9 @@ func GetStudentMyAwardList(c *gin.Context) {
 	}
 
 	if status != "" {
-		validStatus := map[string]bool{"draft": true, "approved": true, "rejected": true}
+		validStatus := map[string]bool{"draft": true, "approved": true, "rejected": true, awardStatusWithdrawn: true}
 		if !validStatus[status] {
-			utils.BadRequest(c, "状态参数错误，仅支持draft/approved/rejected")
+			utils.BadRequest(c, "状态参数错误，仅支持draft/approved/rejected/withdrawn")
 			return
 		}
 		dbQuery = dbQuery.Where("awards.status = ?", status)
@@ -589,6 +595,11 @@ func GetStudentMyAwardList(c *gin.Context) {
 		return
 	}
 
+	type studentAwardListItem struct {
+		*models.Award
+		CanManageSubmission bool `json:"can_manage_submission,omitempty"`
+	}
+	list := make([]studentAwardListItem, 0, len(myAwardList))
 	for i := range myAwardList {
 		a := &myAwardList[i]
 		if a.ProjectName != "" {
@@ -608,9 +619,11 @@ func GetStudentMyAwardList(c *gin.Context) {
 			}
 		}
 		a.Register.Competition = a.Competition
+		canManage := c.GetString("role_code") == "student" && (a.Status == "draft" || a.Status == awardStatusWithdrawn) && isStudentAwardSubmitter(*a, studentID)
+		list = append(list, studentAwardListItem{Award: a, CanManageSubmission: canManage})
 	}
 	utils.Success(c, gin.H{
-		"list":  myAwardList,
+		"list":  list,
 		"total": total,
 		"page":  page,
 		"size":  size,
@@ -635,16 +648,22 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 		Advisors          []models.AdvisorInfo   `json:"advisors"`
 		Remark            string                 `json:"remark"`
 		CompID            uint                   `json:"comp_id" binding:"required"`
+		AwardID           uint                   `json:"award_id"`
 		TeamName          string                 `json:"team_name" binding:"required"`
 		Members           []models.RegMemberInfo `json:"members" binding:"required,dive"`
 		AwardLevel        string                 `json:"award_level" binding:"required"`
 		AwardName         string                 `json:"award_name" binding:"required"`
 		AwardDate         DateOnly               `json:"award_date"`
-		ProofURL          string                 `json:"proof_url" binding:"required"`
+		ProofURL          string                 `json:"proof_url"`
+		ProofURLs         []string               `json:"proof_urls"`
 		UpdatedAt         *time.Time             `json:"update_time"`
 	}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		utils.BadRequest(c, "参数错误")
+		return
+	}
+	if req.AwardID != 0 && (req.UpdatedAt == nil || req.UpdatedAt.IsZero()) {
+		utils.BadRequest(c, "请从我的申报打开原记录后重新提交")
 		return
 	}
 
@@ -753,12 +772,35 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 
 	var existingAward models.Award
 	resubmitAwardID := uint(0)
-	if existingRegFound {
+	if req.AwardID != 0 {
+		err := tx.Where("comp_id = ? AND source = ?", req.CompID, "supplement").Preload("Register").First(&existingAward, req.AwardID).Error
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			utils.NotFound(c, "找不到可由当前账号重新提交的申报")
+			return
+		case err != nil:
+			utils.InternalServerError(c, "查询原申报记录失败", err)
+			return
+		case c.GetString("role_code") != "student" || !isStudentAwardSubmitter(existingAward, leaderID):
+			utils.NotFound(c, "找不到可由当前账号重新提交的申报")
+			return
+		case existingAward.Status != awardStatusWithdrawn || !existingAward.UpdatedAt.Equal(*req.UpdatedAt):
+			studentAwardSubmissionConflict(c)
+			return
+		}
+		existingReg = existingAward.Register
+		existingRegFound = true
+		regID = existingReg.ID
+		resubmitAwardID = existingAward.ID
+	} else if existingRegFound {
 		err := tx.Where("reg_id = ?", regID).First(&existingAward).Error
 		if err == nil {
 			switch existingAward.Status {
 			case "rejected":
 				resubmitAwardID = existingAward.ID
+			case awardStatusWithdrawn:
+				utils.ErrorWithType(c, http.StatusConflict, "award_submission_changed", "请在我的申报中打开已撤回记录后重新提交")
+				return
 			case "approved":
 				utils.ErrorWithType(c, http.StatusBadRequest, "award_record_exists", "记录已存在：该学生在本赛事已有获奖记录；如需更正，请联系管理员修改原记录")
 				return
@@ -887,16 +929,46 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 		}
 	}
 
-	// Linking a file must not grant access to another student's private proof.
-	if err := validateStudentAwardProof(tx, leaderID, req.ProofURL); err != nil {
-		utils.ErrorWithType(c, http.StatusBadRequest, "award_proof_unusable", "请使用本人上传或本人获奖项目已有的证明文件")
+	if resubmitAwardID != 0 {
+		var current models.Award
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&current, resubmitAwardID).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && (current.Status != existingAward.Status || !current.UpdatedAt.Equal(existingAward.UpdatedAt))) {
+			studentAwardSubmissionConflict(c)
+			return
+		}
+		if err != nil {
+			utils.InternalServerError(c, "锁定原申报记录失败", err)
+			return
+		}
+	}
+	previousProofs := existingAward.ProofAttachments()
+	proofURLs, err := selectAwardProofs(req.ProofURL, req.ProofURLs, previousProofs, true)
+	if err != nil {
+		utils.ErrorWithType(c, http.StatusBadRequest, "award_proof_unusable", err.Error())
 		return
+	}
+	// Lock attachments in a consistent order when different submissions reuse them.
+	for _, proofURL := range slices.Sorted(slices.Values(proofURLs)) {
+		if strings.HasPrefix(proofURL, "/static/") && slices.Contains(previousProofs, proofURL) {
+			continue
+		}
+		if err := validateStudentAwardProof(tx, leaderID, proofURL); err != nil {
+			switch {
+			case errors.Is(err, errInvalidAwardProofURL):
+				utils.ErrorWithType(c, http.StatusBadRequest, "award_proof_unusable", errInvalidAwardProofURL.Error())
+			case errors.Is(err, errAwardProofUseDenied):
+				utils.ErrorWithType(c, http.StatusBadRequest, "award_proof_unusable", "请使用本人上传或本人获奖项目已有的证明文件")
+			default:
+				utils.InternalServerError(c, "校验获奖证明文件失败", err)
+			}
+			return
+		}
 	}
 	if !existingRegFound {
 		now := time.Now()
 		existingReg = models.Register{
 			CompID: req.CompID, LeaderID: leaderID, TeamName: req.TeamName,
-			Status: 3, SupplementTime: &now, AdvisorInfo: "{}",
+			Status: models.RegistrationSupplementPending, SupplementTime: &now, AdvisorInfo: "{}",
 		}
 		if err := tx.Create(&existingReg).Error; err != nil {
 			utils.InternalServerError(c, "创建补录报名失败", err)
@@ -928,9 +1000,10 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 			"project_name": req.TeamName, "project_key": projectKey,
 			"award_time": awardTime, "award_level": req.AwardLevel,
 			"award_name": req.AwardName, "status": "draft",
-			"proof_url": req.ProofURL, "reject_reason": "",
+			"reject_reason": "", "submitted_by": leaderID,
 		}
-		update := tx.Model(&models.Award{}).Where("id = ? AND status = ?", resubmitAwardID, "rejected")
+		updateAwardProofFields(updates, existingAward, proofURLs)
+		update := tx.Model(&models.Award{}).Where("id = ? AND status = ?", resubmitAwardID, existingAward.Status)
 		if req.UpdatedAt != nil {
 			update = update.Where("update_time = ?", *req.UpdatedAt)
 		}
@@ -951,9 +1024,11 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 			utils.InternalServerError(c, "保存获奖成员失败", err)
 			return
 		}
-		if err := tx.Model(&models.Register{}).Where("id = ?", regID).Update("status", 3).Error; err != nil {
-			utils.InternalServerError(c, "更新报名状态失败", err)
-			return
+		if existingAward.Status != awardStatusWithdrawn || existingReg.SupplementTime != nil {
+			if err := tx.Model(&models.Register{}).Where("id = ?", regID).Update("status", models.RegistrationSupplementPending).Error; err != nil {
+				utils.InternalServerError(c, "更新报名状态失败", err)
+				return
+			}
 		}
 		if err := tx.Commit().Error; err != nil {
 			utils.InternalServerError(c, "事务提交失败", err)
@@ -971,7 +1046,10 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 		CompID: req.CompID, RegID: regID,
 		AwardLevel: req.AwardLevel, AwardName: req.AwardName,
 		AwardTime: awardTime, Status: "draft",
-		ProofUrl: req.ProofURL, Source: "supplement", LevelRank: 99,
+		ProofUrl: proofURLs[0], Source: "supplement", LevelRank: 99, SubmittedBy: &leaderID,
+	}
+	if len(proofURLs) > 1 {
+		award.ProofURLs = proofURLs
 	}
 	if err := tx.Create(&award).Error; err != nil {
 		utils.InternalServerError(c, "创建补录奖项失败", err)
@@ -1177,6 +1255,7 @@ func GetAwardAuditDetail(c *gin.Context) {
 		TeamName:     award.ProjectName,
 		Teammates:    teammates,
 		CertImage:    award.ProofUrl,
+		ProofURLs:    award.ProofAttachments(),
 		SubmitTime:   submitTime,
 		Status:       mapAwardStatusToInt(award.Status),
 		RejectReason: award.RejectReason,
@@ -1233,6 +1312,10 @@ func PassAwardAudit(c *gin.Context) {
 		return
 	}
 
+	if award.Status == awardStatusWithdrawn {
+		studentAwardSubmissionConflict(c)
+		return
+	}
 	if award.Status != "draft" {
 		utils.BadRequest(c, "该记录已审核，无法重复操作")
 		return
@@ -1312,6 +1395,10 @@ func RejectAwardAudit(c *gin.Context) {
 		return
 	}
 
+	if award.Status == awardStatusWithdrawn {
+		studentAwardSubmissionConflict(c)
+		return
+	}
 	if award.Status != "draft" {
 		utils.BadRequest(c, "该记录已审核，无法重复操作")
 		return

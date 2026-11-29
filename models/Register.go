@@ -2,6 +2,11 @@ package models
 
 import "time"
 
+const (
+	RegistrationSupplementPending   = 3
+	RegistrationSupplementWithdrawn = 6
+)
+
 type Register struct {
 	BaseModel
 	ID                uint          `gorm:"primaryKey" json:"id"`
