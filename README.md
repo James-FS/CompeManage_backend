@@ -78,6 +78,28 @@ docker compose -f docker-compose.prod.yml up -d
 
 ## API 模块
 
+### 追查报名、作品、评审和附件错误
+
+报名、作品提交、评审、获奖管理及附件接口返回的 `X-Request-ID` 可以用于查询网关和后端日志中的 `request_id`。部署时，在转发 `/api/` 的 Nginx 上使用同一个编号记录代理日志、转发请求并返回响应。将以下指令合入现有配置，保留原有 `proxy_pass` 和其他代理头。
+
+```nginx
+# http 块
+log_format award_request '$time_iso8601 request_id=$request_id method=$request_method '
+                         'uri=$uri status=$status upstream_status=$upstream_status';
+
+# 学科竞赛系统的 server 块
+access_log /dev/stdout award_request;
+add_header X-Request-ID $request_id always;
+
+# 转发 /api/ 的 location 块
+proxy_set_header X-Request-ID $request_id;
+proxy_hide_header X-Request-ID;
+```
+
+如果 API 或错误页的 `location` 已定义自己的 `add_header`，也要在该处添加问题编号。若外层安全网关可能在请求到达 Nginx 前拦截，需要它在拦截响应中返回其已记录的 `X-Request-ID`，才能用页面显示的编号查到那层日志。按编号查 Nginx 日志时，`upstream_status=403` 表示上游返回了 403。`status=403` 且 `upstream_status=-` 表示该 Nginx 未收到上游响应。
+
+### 模块列表
+
 业务 API 以 `/api` 为前缀。用户名密码登录、CAS 登录回调和健康检查为公开入口；其余业务接口依路由配置使用 JWT、角色权限和资源范围校验。
 
 | 路由前缀 | 主要能力 |

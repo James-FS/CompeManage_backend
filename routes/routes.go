@@ -20,7 +20,7 @@ func SetupRoutes(r *gin.Engine) {
 	// 彻底迁移后再删这行
 
 	// 受控文件下载/预览接口（需登录 + 业务权限）
-	file := r.Group("/api/file", middleware.AuthRequired())
+	file := r.Group("/api/file", middleware.RequestID(), middleware.AuthRequired())
 	{
 		file.GET("/download/:type/:filename", controllers.DownloadFile)
 		file.DELETE("/unlinked/:type/:filename", controllers.DeleteUnlinkedUpload)
@@ -186,7 +186,7 @@ func SetupRoutes(r *gin.Engine) {
 			controllers.GetAllDeclares) // 获取所有申报
 	}
 
-	reg := r.Group("/api/reg", middleware.AuthRequired())
+	reg := r.Group("/api/reg", middleware.RequestID(), middleware.AuthRequired())
 	{
 		reg.POST("/config",
 			middleware.RequireAnyPermission("reg:config:edit", "reg:config:edit:own", "reg:config:edit:source"),
@@ -229,7 +229,7 @@ func SetupRoutes(r *gin.Engine) {
 			controllers.GetUserList)
 	}
 
-	award := r.Group("/api/award", middleware.AuthRequired())
+	award := r.Group("/api/award", middleware.RequestID(), middleware.AuthRequired())
 	{
 		award.POST("/advisors/lookup", middleware.RequirePermission("reg:user:list"), controllers.LookupAwardAdvisors)
 		award.GET("/advisor/list", middleware.RequirePermission("award:advisor:list"), controllers.GetAdvisorAwards)
@@ -271,9 +271,7 @@ func SetupRoutes(r *gin.Engine) {
 		award.GET("/student/my-awards",
 			middleware.RequirePermission("award:student:my-list"),
 			controllers.GetStudentMyAwardList)
-		award.POST("/student/supplement",
-			controllers.SubmitStudentAwardSupplement)
-		//middleware.RequirePermission("award:student:supplement") // 权限标识自定义
+		award.POST("/student/supplement", controllers.SubmitStudentAwardSupplement)
 		award.GET("/audit/list",
 			controllers.GetAwardAuditList)
 		award.GET("/audit/detail/:id",
@@ -314,7 +312,7 @@ func SetupRoutes(r *gin.Engine) {
 		statistics.GET("/dashboard/competitions", controllers.GetDashboardCompetitionStats)
 	}
 
-	review := r.Group("/api/review", middleware.AuthRequired())
+	review := r.Group("/api/review", middleware.RequestID(), middleware.AuthRequired())
 	{
 		// 管理员路由
 		review.GET("/comp/list", middleware.RequirePermission("review:comp:list"), controllers.GetReviewCompList)

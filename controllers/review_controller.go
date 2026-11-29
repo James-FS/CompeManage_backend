@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -1420,7 +1421,7 @@ func SubmitReview(c *gin.Context) {
 	}
 
 	if record.Status == 1 {
-		utils.Error(c, 409, 409, "该作品已评审，如需修改请使用修改接口")
+		utils.ErrorWithType(c, http.StatusConflict, "review_already_submitted", "该作品已评审，如需修改请返回作品列表")
 		return
 	}
 
@@ -1429,11 +1430,11 @@ func SubmitReview(c *gin.Context) {
 	if err := database.DB.WithContext(c.Request.Context()).Where("comp_id = ?", record.CompID).First(&detail).Error; err == nil {
 		now := time.Now()
 		if isValidTime(detail.ReviewStartTime) && now.Before(detail.ReviewStartTime) {
-			utils.BadRequest(c, "评审尚未开始")
+			utils.ErrorWithType(c, http.StatusBadRequest, "review_not_open", "评审尚未开始")
 			return
 		}
 		if isValidTime(detail.ReviewEndTime) && now.After(detail.ReviewEndTime) {
-			utils.BadRequest(c, "评审已结束")
+			utils.ErrorWithType(c, http.StatusBadRequest, "review_closed", "评审已结束")
 			return
 		}
 	}
@@ -1506,11 +1507,11 @@ func UpdateReview(c *gin.Context) {
 	if err := database.DB.WithContext(c.Request.Context()).Where("comp_id = ?", record.CompID).First(&detail).Error; err == nil {
 		now := time.Now()
 		if isValidTime(detail.ReviewStartTime) && now.Before(detail.ReviewStartTime) {
-			utils.BadRequest(c, "评审尚未开始")
+			utils.ErrorWithType(c, http.StatusBadRequest, "review_not_open", "评审尚未开始")
 			return
 		}
 		if isValidTime(detail.ReviewEndTime) && now.After(detail.ReviewEndTime) {
-			utils.BadRequest(c, "评审已结束")
+			utils.ErrorWithType(c, http.StatusBadRequest, "review_closed", "评审已结束")
 			return
 		}
 	}
