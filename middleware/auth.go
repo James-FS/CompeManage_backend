@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -65,7 +66,7 @@ func AuthRequired() gin.HandlerFunc {
 			return
 		}
 		if len(accessRows) != 1 {
-			utils.Forbidden(c, "用户角色未配置或存在异常，请联系管理员")
+			utils.ErrorWithType(c, http.StatusForbidden, "user_role_invalid", "用户角色未配置或存在异常，请联系管理员")
 			c.Abort()
 			return
 		}

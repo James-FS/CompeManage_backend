@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -718,7 +719,7 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 	var comp models.CompDirectory
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&comp, req.CompID).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			utils.NotFound(c, "赛事不存在")
+			utils.ErrorWithType(c, http.StatusNotFound, "award_competition_missing", "赛事不存在")
 			return
 		}
 		utils.InternalServerError(c, "查询赛事失败", err)
@@ -759,10 +760,10 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 			case "rejected":
 				resubmitAwardID = existingAward.ID
 			case "approved":
-				utils.BadRequest(c, "记录已存在：该学生在本赛事已有获奖记录；如需更正，请联系管理员修改原记录")
+				utils.ErrorWithType(c, http.StatusBadRequest, "award_record_exists", "记录已存在：该学生在本赛事已有获奖记录；如需更正，请联系管理员修改原记录")
 				return
 			default:
-				utils.BadRequest(c, "记录已存在：该学生已提交本赛事获奖申报，请勿重复提交")
+				utils.ErrorWithType(c, http.StatusBadRequest, "award_already_submitted", "记录已存在：该学生已提交本赛事获奖申报，请勿重复提交")
 				return
 			}
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -874,7 +875,7 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 			return
 		}
 		if count > 0 {
-			utils.BadRequest(c, "记录已存在：该学生在本赛事已有获奖记录；如需更正，请联系管理员修改原记录")
+			utils.ErrorWithType(c, http.StatusBadRequest, "award_record_exists", "记录已存在：该学生在本赛事已有获奖记录；如需更正，请联系管理员修改原记录")
 			return
 		}
 	}
@@ -888,7 +889,7 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 
 	// Linking a file must not grant access to another student's private proof.
 	if err := validateStudentAwardProof(tx, leaderID, req.ProofURL); err != nil {
-		utils.BadRequest(c, "请使用本人上传或本人获奖项目已有的证明文件")
+		utils.ErrorWithType(c, http.StatusBadRequest, "award_proof_unusable", "请使用本人上传或本人获奖项目已有的证明文件")
 		return
 	}
 	if !existingRegFound {
@@ -939,7 +940,7 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 			return
 		}
 		if result.RowsAffected == 0 {
-			awardEditConflict(c)
+			utils.ErrorWithType(c, http.StatusConflict, "award_submission_changed", "填报已被他人修改或审核，请刷新后重试")
 			return
 		}
 		if err := saveStudentAwardAdvisors(tx, resubmitAwardID, resolvedAdvisors); err != nil {
