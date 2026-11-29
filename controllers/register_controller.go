@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -550,14 +551,12 @@ func SubmitRegistration(c *gin.Context) {
 	now := time.Now()
 
 	if now.Before(comp.Detail.RegStartTime) {
-		removeUploadedFile(c, req.AttachmentUrl)
-		utils.Forbidden(c, "非法请求：报名尚未开始")
+		utils.ErrorWithType(c, http.StatusForbidden, "registration_not_open", "报名尚未开始")
 		return
 	}
 
 	if now.After(comp.Detail.RegEndTime) {
-		removeUploadedFile(c, req.AttachmentUrl)
-		utils.Forbidden(c, "非法请求：报名已截止")
+		utils.ErrorWithType(c, http.StatusForbidden, "registration_closed", "报名已截止")
 		return
 	}
 
@@ -566,7 +565,6 @@ func SubmitRegistration(c *gin.Context) {
 		if err := json.Unmarshal([]byte(comp.Detail.Track), &trackConfig); err == nil && len(trackConfig) > 0 {
 			// 赛事配置了赛道，必须填写
 			if req.Track == "" {
-				removeUploadedFile(c, req.AttachmentUrl)
 				utils.BadRequest(c, "该赛事要求必须选择赛道")
 				return
 			}
@@ -592,7 +590,6 @@ func SubmitRegistration(c *gin.Context) {
 			}
 
 			if !trackValid {
-				removeUploadedFile(c, req.AttachmentUrl)
 				utils.BadRequest(c, "选择的赛道无效")
 				return
 			}
@@ -605,7 +602,6 @@ func SubmitRegistration(c *gin.Context) {
 	}
 
 	if comp.Detail.NeedAdvisor == 2 && len(req.AdvisorInfo) == 0 {
-		removeUploadedFile(c, req.AttachmentUrl)
 		utils.BadRequest(c, "该赛事要求必须填写指导老师")
 		return
 	}
@@ -613,11 +609,9 @@ func SubmitRegistration(c *gin.Context) {
 	var leader models.User
 	if err := database.DB.WithContext(c.Request.Context()).Where("username = ?", req.Leader.StuID).First(&leader).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
-			removeUploadedFile(c, req.AttachmentUrl)
 			utils.BadRequest(c, "负责人学号不存在")
 			return
 		}
-		removeUploadedFile(c, req.AttachmentUrl)
 		utils.InternalServerError(c, "查询负责人信息失败", err)
 		return
 	}
@@ -673,7 +667,7 @@ func SubmitRegistration(c *gin.Context) {
 	if err := database.DB.WithContext(c.Request.Context()).Create(&register).Error; err != nil {
 		errStr := strings.ToLower(err.Error())
 		if strings.Contains(errStr, "duplicate") || strings.Contains(errStr, "unique") {
-			utils.Error(c, 409, 409, "您已报名过该赛事，请勿重复提交")
+			utils.ErrorWithType(c, http.StatusConflict, "registration_exists", "您已报名过该赛事，请勿重复提交")
 			return
 		}
 		utils.InternalServerError(c, "报名失败", err)
@@ -1346,7 +1340,7 @@ func ResubmitRegistration(c *gin.Context) {
 	}
 
 	if reg.Status == 1 {
-		utils.Forbidden(c, "审核已通过，无法修改信息")
+		utils.ErrorWithType(c, http.StatusForbidden, "registration_already_approved", "审核已通过，无法修改信息")
 		return
 	}
 
@@ -1374,12 +1368,12 @@ func ResubmitRegistration(c *gin.Context) {
 
 	now := time.Now()
 	if now.Before(detail.RegStartTime) {
-		utils.BadRequest(c, "报名尚未开始")
+		utils.ErrorWithType(c, http.StatusBadRequest, "registration_not_open", "报名尚未开始")
 		return
 	}
 
 	if now.After(detail.RegEndTime) {
-		utils.BadRequest(c, "报名已截止，无法重新提交")
+		utils.ErrorWithType(c, http.StatusBadRequest, "registration_closed", "报名已截止，无法重新提交")
 		return
 	}
 
@@ -1673,7 +1667,7 @@ func SubmitWork(c *gin.Context) {
 	}
 
 	if reg.Status != 1 && reg.Status != 4 {
-		utils.BadRequest(c, "您的报名未通过审核，无法提交作品")
+		utils.ErrorWithType(c, http.StatusBadRequest, "work_registration_unapproved", "您的报名未通过审核，无法提交作品")
 		return
 	}
 
@@ -1681,17 +1675,17 @@ func SubmitWork(c *gin.Context) {
 	detail := reg.Competition.Detail
 
 	if !isValidTime(detail.SubmitStartTime) || !isValidTime(detail.SubmitEndTime) {
-		utils.Forbidden(c, "该赛事暂未开放作品提交")
+		utils.ErrorWithType(c, http.StatusForbidden, "work_not_configured", "该赛事暂未开放作品提交")
 		return
 	}
 
 	if now.Before(detail.SubmitStartTime) {
-		utils.Forbidden(c, "作品提交通道尚未开启")
+		utils.ErrorWithType(c, http.StatusForbidden, "work_not_open", "作品提交通道尚未开启")
 		return
 	}
 
 	if now.After(detail.SubmitEndTime) {
-		utils.Forbidden(c, "作品提交已截止")
+		utils.ErrorWithType(c, http.StatusForbidden, "work_closed", "作品提交已截止")
 		return
 	}
 
