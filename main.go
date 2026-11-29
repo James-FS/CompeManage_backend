@@ -9,6 +9,7 @@ import (
 	"CompeManage_backend/routes"
 	"CompeManage_backend/utils"
 	"log"
+	"os"
 	"time"
 
 	"github.com/gin-contrib/pprof"
@@ -25,6 +26,14 @@ func main() {
 	// 初始化配置
 	config.Init()
 	logger.SetupLogger()
+	if len(os.Args) == 2 && os.Args[1] == "migrate-award-proof-url" {
+		database.InitWithoutMigrate()
+		if err := database.MigrateAwardProofURL(database.GetDB()); err != nil {
+			log.Fatalf("迁移获奖证明链接字段失败：%v", err)
+		}
+		log.Println("已确认 awards.proof_url 为 TEXT")
+		return
+	}
 	// 连接数据库
 	database.Init()
 	database.InitData()

@@ -6,6 +6,7 @@ import (
 	"CompeManage_backend/utils"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -202,7 +203,7 @@ func GetAdvisorAwards(c *gin.Context) {
 	}
 	q := advisorAwardScope(database.DB.WithContext(c.Request.Context()).Model(&models.Award{}), user.Username)
 	if status := c.Query("status"); status != "" {
-		if status != "draft" && status != "rejected" && status != "approved" {
+		if status != "draft" && status != "rejected" && status != "approved" && status != awardStatusWithdrawn {
 			utils.BadRequest(c, "无效的审核状态")
 			return
 		}
@@ -261,7 +262,8 @@ type advisorAwardEdit struct {
 	AwardCategory string    `json:"award_category" binding:"required"`
 	AwardName     string    `json:"award_name" binding:"required"`
 	AwardDate     DateOnly  `json:"award_date"`
-	ProofURL      string    `json:"proof_url" binding:"required"`
+	ProofURL      string    `json:"proof_url"`
+	ProofURLs     []string  `json:"proof_urls"`
 	Remark        string    `json:"remark"`
 	UpdatedAt     time.Time `json:"update_time" binding:"required"`
 }
@@ -286,14 +288,16 @@ func (r *advisorAwardEdit) validate() error {
 	if len([]rune(r.Remark)) > 2000 {
 		return errors.New("备注不能超过2000字")
 	}
-	if !(strings.HasPrefix(r.ProofURL, "/api/file/download/award_proof/") || strings.HasPrefix(r.ProofURL, "/api/file/download/award_cert/") || strings.HasPrefix(r.ProofURL, "/api/file/download/temp/") || strings.HasPrefix(r.ProofURL, "/static/")) || strings.Contains(r.ProofURL, "..") || strings.ContainsAny(r.ProofURL, "\\\r\n") || len(r.ProofURL) > 255 {
-		return errors.New("请上传有效的获奖证明文件")
-	}
-	return nil
+	_, err = selectAwardProofs(r.ProofURL, r.ProofURLs, nil, true)
+	return err
 }
 
 func awardEditSnapshot(a models.Award) string {
-	b, _ := json.Marshal(gin.H{"project_name": a.ProjectName, "award_category": a.AwardCategory, "award_name": a.AwardName, "award_time": a.AwardTime, "proof_url": a.ProofUrl, "remark": a.Remark, "status": a.Status})
+	var proof interface{} = a.ProofUrl
+	if len(a.ProofURLs) > 1 {
+		proof = a.ProofURLs
+	}
+	b, _ := json.Marshal(gin.H{"project_name": a.ProjectName, "award_category": a.AwardCategory, "award_name": a.AwardName, "award_time": a.AwardTime, "proof_url": proof, "remark": a.Remark, "status": a.Status})
 	return string(b)
 }
 
@@ -348,10 +352,23 @@ func UpdateAdvisorAward(c *gin.Context) {
 			responseMessage = "填报已被他人修改，请刷新后重试"
 			return errors.New(responseMessage)
 		}
-		if req.ProofURL != a.ProofUrl {
-			if err := validateAdvisorProof(tx, user, req.ProofURL); err != nil {
-				responseCode = 400
-				responseMessage = "请使用本人上传或自己指导项目已有的证明文件"
+		previousProofs := a.ProofAttachments()
+		proofURLs, err := selectAwardProofs(req.ProofURL, req.ProofURLs, previousProofs, true)
+		if err != nil {
+			responseCode, responseMessage = 400, err.Error()
+			return err
+		}
+		for _, proofURL := range slices.Sorted(slices.Values(proofURLs)) {
+			if slices.Contains(previousProofs, proofURL) {
+				continue
+			}
+			if err := validateAdvisorProof(tx, user, proofURL); err != nil {
+				switch {
+				case errors.Is(err, errInvalidAwardProofURL):
+					responseCode, responseMessage = 400, errInvalidAwardProofURL.Error()
+				case errors.Is(err, errAwardProofUseDenied):
+					responseCode, responseMessage = 400, "请使用本人上传或自己指导项目已有的证明文件"
+				}
 				return err
 			}
 		}
@@ -371,10 +388,13 @@ func UpdateAdvisorAward(c *gin.Context) {
 		a.AwardName = req.AwardName
 		a.AwardLevel = req.AwardCategory + req.AwardName
 		a.AwardTime = &req.AwardDate.Time
-		a.ProofUrl = req.ProofURL
 		a.Remark = req.Remark
 		a.Status = "draft"
-		if err := tx.Model(&models.Award{}).Where("id = ?", a.ID).Updates(map[string]interface{}{"project_name": a.ProjectName, "project_key": key, "award_category": a.AwardCategory, "award_name": a.AwardName, "award_level": a.AwardLevel, "award_time": a.AwardTime, "proof_url": a.ProofUrl, "remark": a.Remark, "status": "draft", "reject_reason": "", "auditor_id": nil, "audit_time": nil}).Error; err != nil {
+		updates := map[string]interface{}{"project_name": a.ProjectName, "project_key": key, "award_category": a.AwardCategory, "award_name": a.AwardName, "award_level": a.AwardLevel, "award_time": a.AwardTime, "remark": a.Remark, "status": "draft", "reject_reason": "", "auditor_id": nil, "audit_time": nil}
+		updateAwardProofFields(updates, a, proofURLs)
+		a.ProofUrl = proofURLs[0]
+		a.ProofURLs = proofURLs
+		if err := tx.Model(&models.Award{}).Where("id = ?", a.ID).Updates(updates).Error; err != nil {
 			return err
 		}
 		if err := tx.Create(&models.AwardChange{AwardID: a.ID, OperatorID: user.ID, OperatorName: user.Realname, Before: before, After: awardEditSnapshot(a)}).Error; err != nil {
@@ -407,6 +427,25 @@ func UpdateAdvisorAward(c *gin.Context) {
 	utils.SuccessWithMessage(c, "修改成功，等待管理员审核", nil)
 }
 
+// An original filename can have 255 UTF-8 characters, each expanding to 12
+// bytes when escaped. This leaves room for the route and file hash.
+const maxAwardProofURLBytes = 4096
+
+var (
+	errInvalidAwardProofURL = errors.New("请上传有效的获奖证明文件后重新提交")
+	errAwardProofUseDenied  = errors.New("没有证明文件使用权限")
+)
+
+func validAwardProofURL(proofURL string, allowLegacy bool) bool {
+	if len(proofURL) > maxAwardProofURLBytes || strings.Contains(proofURL, "..") || strings.ContainsAny(proofURL, "\\\r\n") {
+		return false
+	}
+	return strings.HasPrefix(proofURL, "/api/file/download/award_proof/") ||
+		strings.HasPrefix(proofURL, "/api/file/download/award_cert/") ||
+		strings.HasPrefix(proofURL, "/api/file/download/temp/") ||
+		(allowLegacy && strings.HasPrefix(proofURL, "/static/"))
+}
+
 func validateAdvisorProof(tx *gorm.DB, user models.User, proofURL string) error {
 	record, err := findAwardProofRecord(tx, proofURL)
 	if err != nil {
@@ -416,11 +455,11 @@ func validateAdvisorProof(tx *gorm.DB, user models.User, proofURL string) error 
 		return nil
 	}
 	var count int64
-	if err := advisorAwardScope(tx.Model(&models.Award{}), user.Username).Where("awards.proof_url = ?", proofURL).Count(&count).Error; err != nil {
+	if err := scopeAwardProofURL(advisorAwardScope(tx.Model(&models.Award{}), user.Username), proofURL).Count(&count).Error; err != nil {
 		return err
 	}
 	if count == 0 {
-		return errors.New("没有证明文件使用权限")
+		return errAwardProofUseDenied
 	}
 	return nil
 }
@@ -434,35 +473,35 @@ func validateStudentAwardProof(tx *gorm.DB, userID uint, proofURL string) error 
 		return nil
 	}
 	var count int64
-	err = tx.Model(&models.Award{}).Where("awards.proof_url = ?", proofURL).
+	err = scopeAwardProofURL(tx.Model(&models.Award{}), proofURL).
 		Where(`EXISTS (SELECT 1 FROM award_members am WHERE am.award_id = awards.id AND am.student_id = ? AND am.delete_time IS NULL) OR EXISTS (SELECT 1 FROM registers r WHERE r.id = awards.reg_id AND r.leader_id = ? AND r.delete_time IS NULL)`, userID, userID).Count(&count).Error
 	if err != nil {
 		return err
 	}
 	if count == 0 {
-		return errors.New("没有证明文件使用权限")
+		return errAwardProofUseDenied
 	}
 	return nil
 }
 
 func findAwardProofRecord(tx *gorm.DB, proofURL string) (models.FileRecord, error) {
 	var record models.FileRecord
-	if !strings.HasPrefix(proofURL, "/api/file/download/") {
-		return record, errors.New("无效的证明地址")
+	if !validAwardProofURL(proofURL, false) {
+		return record, errInvalidAwardProofURL
 	}
-	parts := strings.SplitN(strings.TrimPrefix(proofURL, "/api/file/download/"), "/", 2)
-	if len(parts) != 2 || (parts[0] != "award_proof" && parts[0] != "award_cert" && parts[0] != "temp") {
-		return record, errors.New("无效的证明地址")
+	bizType, filename, _ := strings.Cut(strings.TrimPrefix(proofURL, "/api/file/download/"), "/")
+	fileHash, _, hasFilename := strings.Cut(filename, "_")
+	if !hasFilename || len(fileHash) != 32 {
+		return record, errInvalidAwardProofURL
 	}
-	filename := strings.SplitN(parts[1], "_", 2)
-	if len(filename) != 2 || len(filename[0]) != 32 {
-		return record, errors.New("无效的证明文件")
-	}
-	if err := tx.Where("file_hash = ? AND biz_type = ?", filename[0], parts[0]).First(&record).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("file_hash = ? AND biz_type = ?", fileHash, bizType).First(&record).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return record, errInvalidAwardProofURL
+		}
 		return record, err
 	}
 	if record.StoragePath == "" || buildDownloadURL(record.BizType, record.FileHash, record.OriginalName) != proofURL {
-		return record, errors.New("文件未上传完成")
+		return record, errInvalidAwardProofURL
 	}
 	return record, nil
 }

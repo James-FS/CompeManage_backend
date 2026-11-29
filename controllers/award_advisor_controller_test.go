@@ -120,7 +120,7 @@ func TestAdvisorCannotAttachUnrelatedProof(t *testing.T) {
 	hash := "01234567890123456789012345678901"
 	url := "/api/file/download/award_proof/" + hash + "_certificate.pdf"
 	mock.ExpectQuery("SELECT .* FROM `file_records`").WithArgs(hash, "award_proof", 1).WillReturnRows(sqlmock.NewRows([]string{"id", "file_hash", "biz_type", "original_name", "storage_path", "uploader_id"}).AddRow(1, hash, "award_proof", "certificate.pdf", "/static/award_proofs/certificate.pdf", 22))
-	mock.ExpectQuery("SELECT count.*FROM `awards`.*aa.username.*proof_url").WithArgs("T001", url).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("SELECT count.*FROM `awards`.*aa.username.*proof_url").WithArgs("T001", url, url).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	require.ErrorContains(t, validateAdvisorProof(database.DB, models.User{BaseModel: models.BaseModel{ID: 11}, Username: "T001"}, url), "权限")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
@@ -132,7 +132,8 @@ func TestLegacyAwardCertificateAccessUsesExactAwardRelation(t *testing.T) {
 			t.Cleanup(func() { database.DB = original })
 			mock := setupAwardDBMock(t)
 			record := models.FileRecord{BizType: "award_cert", FileHash: "01234567890123456789012345678901", OriginalName: "certificate.pdf", StoragePath: "/static/temp/certificate.pdf"}
-			mock.ExpectQuery("SELECT count.*FROM `awards`.*proof_url IN.*aa.award_id").WithArgs(buildDownloadURL(record.BizType, record.FileHash, record.OriginalName), record.StoragePath, 11, 11, 11, true, 11).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(related))
+			url := buildDownloadURL(record.BizType, record.FileHash, record.OriginalName)
+			mock.ExpectQuery("SELECT count.*FROM `awards`.*proof_url IN.*aa.award_id").WithArgs(url, record.StoragePath, url, record.StoragePath, 11, 11, 11, true, 11).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(related))
 			require.Equal(t, related == 1, canAccessAwardProof(t.Context(), 11, &UserAccessScope{UserID: 11, RoleCode: "teacher"}, record))
 			require.NoError(t, mock.ExpectationsWereMet())
 		})
@@ -146,7 +147,7 @@ func TestStudentCannotAttachUnrelatedProof(t *testing.T) {
 	hash := "01234567890123456789012345678901"
 	url := "/api/file/download/award_cert/" + hash + "_certificate.pdf"
 	mock.ExpectQuery("SELECT .* FROM `file_records`").WithArgs(hash, "award_cert", 1).WillReturnRows(sqlmock.NewRows([]string{"id", "file_hash", "biz_type", "original_name", "storage_path", "uploader_id"}).AddRow(1, hash, "award_cert", "certificate.pdf", "/static/temp/certificate.pdf", 22))
-	mock.ExpectQuery("SELECT count.*FROM `awards`.*proof_url.*am.student_id").WithArgs(url, 11, 11).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("SELECT count.*FROM `awards`.*proof_url.*am.student_id").WithArgs(url, url, 11, 11).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	require.ErrorContains(t, validateStudentAwardProof(database.DB, 11, url), "权限")
 	require.NoError(t, mock.ExpectationsWereMet())
 }
