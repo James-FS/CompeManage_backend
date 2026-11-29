@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -299,18 +300,26 @@ func TestAwardWorkflowMySQL(t *testing.T) {
 		require.Equal(t, "[]", updated.AdvisorInfo)
 	})
 	t.Run("student supplement materializes members and rejects duplicate imported project", func(t *testing.T) {
-		studentProof := models.FileRecord{BizType: "award_cert", FileHash: "11234567890123456789012345678901", OriginalName: "student.pdf", UploaderID: studentB.ID, StoragePath: "/static/temp/student.pdf"}
+		studentProof := models.FileRecord{BizType: "award_cert", FileHash: "11234567890123456789012345678901", OriginalName: strings.Repeat("获奖证明", 12) + ".pdf", UploaderID: studentB.ID, StoragePath: "/static/temp/student.pdf"}
+		studentProofURL := buildDownloadURL(studentProof.BizType, studentProof.FileHash, studentProof.OriginalName)
+		require.Greater(t, len(studentProofURL), 255)
 		require.NoError(t, db.Create(&studentProof).Error)
-		body := map[string]interface{}{"comp_id": school.ID, "team_name": a.ProjectName, "award_level": "国家级一等奖", "award_name": "一等奖", "proof_url": buildDownloadURL(studentProof.BizType, studentProof.FileHash, studentProof.OriginalName), "members": []map[string]interface{}{{"name": studentB.Realname, "student_id": studentB.Username, "college": studentB.College, "phone": "13800000000", "is_leader": true}}}
+		body := map[string]interface{}{"comp_id": school.ID, "team_name": a.ProjectName, "award_level": "国家级一等奖", "award_name": "一等奖", "proof_url": studentProofURL, "members": []map[string]interface{}{{"name": studentB.Realname, "student_id": studentB.Username, "college": studentB.College, "phone": "13800000000", "is_leader": true}}}
 		body["advisors"] = []map[string]string{{"username": teacherA.Username, "name": teacherA.Realname}}
 		w := invoke("POST", "/supplement", "student", nil, studentB.ID, body, SubmitStudentAwardSupplement)
 		require.Equal(t, 400, w.Code, w.Body.String())
 		body["comp_id"] = other.ID
 		body["team_name"] = "学生补录项目"
+		body["proof_url"] = studentProofURL + strings.Repeat("a", maxAwardProofURLBytes)
+		w = invoke("POST", "/supplement", "student", nil, studentB.ID, body, SubmitStudentAwardSupplement)
+		require.Equal(t, 400, w.Code, w.Body.String())
+		require.Contains(t, w.Body.String(), "award_proof_unusable")
+		body["proof_url"] = studentProofURL
 		w = invoke("POST", "/supplement", "student", nil, studentB.ID, body, SubmitStudentAwardSupplement)
 		require.Equal(t, 200, w.Code, w.Body.String())
 		var supplement models.Award
 		require.NoError(t, db.Where("comp_id = ? AND source = ?", other.ID, "supplement").First(&supplement).Error)
+		require.Equal(t, studentProofURL, supplement.ProofUrl)
 		var members []models.AwardMember
 		require.NoError(t, db.Where("award_id = ?", supplement.ID).Find(&members).Error)
 		require.Len(t, members, 1)
@@ -329,6 +338,7 @@ func TestAwardWorkflowMySQL(t *testing.T) {
 		w = invoke("POST", "/supplement", "student", nil, studentB.ID, body, SubmitStudentAwardSupplement)
 		require.Equal(t, 200, w.Code, w.Body.String())
 		require.NoError(t, db.Preload("Members").First(&supplement, supplement.ID).Error)
+		require.Equal(t, studentProofURL, supplement.ProofUrl)
 		require.Equal(t, "省级二等奖", supplement.AwardLevel)
 		require.Equal(t, "team", supplement.ParticipationType)
 		require.Equal(t, "团队项目说明", supplement.Remark)
@@ -342,9 +352,10 @@ func TestAwardWorkflowMySQL(t *testing.T) {
 			GetAdvisorAwardDetail(c)
 		})
 		require.Equal(t, 200, teacherDetail.Code, teacherDetail.Body.String())
-		teacherBody := map[string]interface{}{"project_name": supplement.ProjectName, "award_category": "省级", "award_name": "二等奖", "award_date": "2026-10-12", "proof_url": "/api/file/download/award_proof/01234567890123456789012345678901_certificate.pdf", "remark": "教师更正", "update_time": supplement.UpdatedAt}
-		require.NoError(t, db.AutoMigrate(&models.FileRecord{}))
-		proofRecord := models.FileRecord{BizType: "award_proof", FileHash: "01234567890123456789012345678901", OriginalName: "certificate.pdf", UploaderID: teacherA.ID, StoragePath: "/static/award_proofs/test/certificate.pdf"}
+		proofRecord := models.FileRecord{BizType: "award_proof", FileHash: "01234567890123456789012345678901", OriginalName: strings.Repeat("竞赛获奖证书", 10) + ".pdf", UploaderID: teacherA.ID, StoragePath: "/static/award_proofs/test/certificate.pdf"}
+		teacherProofURL := buildDownloadURL(proofRecord.BizType, proofRecord.FileHash, proofRecord.OriginalName)
+		require.Greater(t, len(teacherProofURL), 255)
+		teacherBody := map[string]interface{}{"project_name": supplement.ProjectName, "award_category": "省级", "award_name": "二等奖", "award_date": "2026-10-12", "proof_url": teacherProofURL, "remark": "教师更正", "update_time": supplement.UpdatedAt}
 		require.NoError(t, db.Create(&proofRecord).Error)
 		teacherUpdate := invoke("PUT", "/advisor", "teacher", nil, teacherA.ID, teacherBody, func(c *gin.Context) {
 			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(supplement.ID)}}
@@ -369,9 +380,9 @@ func TestAwardWorkflowMySQL(t *testing.T) {
 		var latest models.Award
 		require.NoError(t, db.First(&latest, supplement.ID).Error)
 		require.Equal(t, "教师更正", latest.Remark)
-		proof := models.FileRecord{BizType: "award_proof", FileHash: "01234567890123456789012345678901", OriginalName: "certificate.pdf"}
-		require.True(t, canAccessAwardProof(t.Context(), teacherB.ID, &UserAccessScope{UserID: teacherB.ID, RoleCode: "teacher"}, proof))
-		require.True(t, canAccessAwardProof(t.Context(), studentB.ID, &UserAccessScope{UserID: studentB.ID, RoleCode: "student"}, proof))
+		require.Equal(t, teacherProofURL, latest.ProofUrl)
+		require.True(t, canAccessAwardProof(t.Context(), teacherB.ID, &UserAccessScope{UserID: teacherB.ID, RoleCode: "teacher"}, proofRecord))
+		require.True(t, canAccessAwardProof(t.Context(), studentB.ID, &UserAccessScope{UserID: studentB.ID, RoleCode: "student"}, proofRecord))
 		teacherBody["remark"] = "团队项目说明"
 		require.NoError(t, db.First(&supplement, supplement.ID).Error)
 		teacherBody["update_time"] = supplement.UpdatedAt
@@ -391,6 +402,7 @@ func TestAwardWorkflowMySQL(t *testing.T) {
 		require.Contains(t, detail.Body.String(), `"student_name":"学生甲"`)
 		require.Contains(t, detail.Body.String(), "13800000001")
 		require.Contains(t, detail.Body.String(), "教师甲")
+		require.Contains(t, detail.Body.String(), teacherProofURL)
 		w = invoke("PUT", "/pass", "competition_manager", nil, studentB.ID, nil, func(c *gin.Context) {
 			c.Params = gin.Params{{Key: "id", Value: fmt.Sprint(supplement.ID)}}
 			PassAwardAudit(c)

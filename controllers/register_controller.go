@@ -10,8 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -177,22 +175,9 @@ func removeUploadedFile(c *gin.Context, fileUrl string) {
 			continue
 		}
 
-		var record models.FileRecord
-		if err := database.DB.WithContext(ctx).Where("file_hash = ? AND biz_type = ?", filename[0], parts[0]).First(&record).Error; err != nil {
-			continue
+		if _, err := deleteUnlinkedFile(ctx, userID, filename[0], parts[0]); err != nil {
+			fmt.Println("清理垃圾文件失败:", err)
 		}
-		if record.UploaderID != userID || fileRecordIsReferenced(record) {
-			continue
-		}
-
-		if record.StoragePath != "" {
-			nativePath := filepath.FromSlash(strings.TrimPrefix(record.StoragePath, "/"))
-			if err := os.Remove(nativePath); err != nil && !os.IsNotExist(err) {
-				fmt.Println("清理垃圾文件失败:", err)
-				continue
-			}
-		}
-		_ = database.DB.WithContext(ctx).Delete(&record).Error
 	}
 }
 

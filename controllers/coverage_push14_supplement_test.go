@@ -280,6 +280,8 @@ func TestSubmitSupplement_TeammateResubmitRejectedAward(t *testing.T) {
 	// 一生一赛一奖校验
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `award_members`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
+	mock.ExpectQuery("SELECT .* FROM `awards`.*FOR UPDATE").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "status"}).AddRow(9, "rejected"))
 	// 证明文件归属校验
 	mock.ExpectQuery("SELECT .* FROM `file_records`").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "file_hash", "biz_type", "original_name", "storage_path", "uploader_id"}).

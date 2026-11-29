@@ -164,7 +164,7 @@ func TestUpdateAdvisorAward_ProofInvalid(t *testing.T) {
 	UpdateAdvisorAward(c)
 
 	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "请使用本人上传或自己指导项目已有的证明文件")
+	assert.Contains(t, w.Body.String(), "请上传有效的获奖证明文件后重新提交")
 }
 
 func TestUpdateAdvisorAward_VersionConflict(t *testing.T) {

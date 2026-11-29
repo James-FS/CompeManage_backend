@@ -8,6 +8,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
@@ -19,6 +20,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const maxFileSize = 30 << 20
@@ -334,53 +337,68 @@ func DeleteUnlinkedUpload(c *gin.Context) {
 		return
 	}
 
-	var record models.FileRecord
-	if err := database.DB.WithContext(c.Request.Context()).
-		Where("file_hash = ? AND biz_type = ?", parts[0], fileType).
-		First(&record).Error; err != nil {
-		utils.Success(c, gin.H{"removed": false})
-		return
-	}
 	uidValue, exists := c.Get("user_id")
 	uid, valid := uidValue.(uint)
-	if !exists || !valid || record.UploaderID != uid || fileRecordIsReferenced(record) {
+	if !exists || !valid {
 		utils.Success(c, gin.H{"removed": false})
 		return
 	}
 
-	if record.StoragePath != "" {
-		filePath := filepath.FromSlash(strings.TrimPrefix(record.StoragePath, "/"))
-		if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
-			utils.InternalServerError(c, "清理未使用附件失败", err)
-			return
-		}
-	}
-	if err := database.DB.WithContext(c.Request.Context()).Delete(&record).Error; err != nil {
-		utils.InternalServerError(c, "清理附件记录失败", err)
+	removed, err := deleteUnlinkedFile(c.Request.Context(), uid, parts[0], fileType)
+	if err != nil {
+		utils.InternalServerError(c, "清理未使用附件失败", err)
 		return
 	}
-	utils.Success(c, gin.H{"removed": true})
+	utils.Success(c, gin.H{"removed": removed})
 }
 
-func fileRecordIsReferenced(record models.FileRecord) bool {
+func deleteUnlinkedFile(ctx context.Context, uid uint, hash, fileType string) (bool, error) {
+	removed := false
+	err := database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var record models.FileRecord
+		// Award submission locks the same file row before storing a reference.
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("file_hash = ? AND biz_type = ?", hash, fileType).First(&record).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if record.UploaderID != uid || fileRecordIsReferenced(tx, record) {
+			return nil
+		}
+		if err := tx.Delete(&record).Error; err != nil {
+			return err
+		}
+		if record.StoragePath != "" {
+			filePath := filepath.FromSlash(strings.TrimPrefix(record.StoragePath, "/"))
+			if err := os.Remove(filePath); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+		removed = true
+		return nil
+	})
+	return removed, err
+}
+
+func fileRecordIsReferenced(tx *gorm.DB, record models.FileRecord) bool {
 	pattern := "%" + record.FileHash + "%"
+	url := buildDownloadURL(record.BizType, record.FileHash, record.OriginalName)
 	checks := []struct {
 		model interface{}
 		query string
+		args  []interface{}
 	}{
-		{&models.Notice{}, "attachment LIKE ?"},
-		{&models.CompDeclaration{}, "attachment_path LIKE ?"},
-		{&models.Summary{}, "attachments LIKE ?"},
-		{&models.Register{}, "attachment_url LIKE ? OR work_attachment_url LIKE ?"},
-		{&models.Award{}, "proof_url LIKE ?"},
+		{&models.Notice{}, "attachment LIKE ?", []interface{}{pattern}},
+		{&models.CompDeclaration{}, "attachment_path LIKE ?", []interface{}{pattern}},
+		{&models.Summary{}, "attachments LIKE ?", []interface{}{pattern}},
+		{&models.Register{}, "attachment_url LIKE ? OR work_attachment_url LIKE ?", []interface{}{pattern, pattern}},
+		{&models.Award{}, "proof_url LIKE ? OR JSON_CONTAINS(proof_urls, JSON_QUOTE(?)) OR JSON_CONTAINS(proof_urls, JSON_QUOTE(?))", []interface{}{pattern, url, record.StoragePath}},
 	}
 	for _, check := range checks {
 		var count int64
-		args := []interface{}{pattern}
-		if strings.Count(check.query, "?") == 2 {
-			args = append(args, pattern)
-		}
-		if err := database.DB.Model(check.model).Where(check.query, args...).Count(&count).Error; err != nil {
+		if err := tx.Model(check.model).Where(check.query, check.args...).Count(&count).Error; err != nil {
 			return true
 		}
 		if count > 0 {
@@ -497,9 +515,10 @@ func canAccessSummaryFile(ctx context.Context, scope *UserAccessScope, record mo
 }
 
 func canAccessAwardProof(ctx context.Context, uid uint, scope *UserAccessScope, record models.FileRecord) bool {
+	url := buildDownloadURL(record.BizType, record.FileHash, record.OriginalName)
 	q := database.DB.WithContext(ctx).Model(&models.Award{}).
 		Joins("JOIN comp_directories cd ON cd.id = awards.comp_id AND cd.delete_time IS NULL").
-		Where("awards.proof_url IN ?", []string{buildDownloadURL(record.BizType, record.FileHash, record.OriginalName), record.StoragePath})
+		Where("(awards.proof_url IN ? OR JSON_CONTAINS(awards.proof_urls, JSON_QUOTE(?)) OR JSON_CONTAINS(awards.proof_urls, JSON_QUOTE(?)))", []string{url, record.StoragePath}, url, record.StoragePath)
 	if scope.IsCollegeAdmin() {
 		q = applyCompetitionScope(q, scope, "cd")
 	} else {
