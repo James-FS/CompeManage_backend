@@ -4,12 +4,15 @@ import "time"
 
 type Award struct {
 	BaseModel
-	CompID            uint    `gorm:"index;not null;uniqueIndex:idx_award_project;comment:冗余赛事ID方便查询" json:"comp_id"`
-	RegID             uint    `gorm:"index;default:null;unique;comment:可选关联报名ID" json:"reg_id"`
+	CompID            uint    `gorm:"index;not null;comment:冗余赛事ID方便查询" json:"comp_id"`
+	RegID             uint    `gorm:"index;comment:可选关联报名ID" json:"reg_id"`
 	ParticipationType string  `gorm:"type:varchar(20)" json:"participation_type"`
 	Remark            string  `gorm:"type:text" json:"remark"`
 	ProjectName       string  `gorm:"type:varchar(255)" json:"project_name"`
-	ProjectKey        *string `gorm:"type:char(64);uniqueIndex:idx_award_project" json:"-"`
+	ProjectKey        *string `gorm:"type:char(64);index" json:"-"`
+	// 2026-11-30 取消 uniqueIndex:idx_award_project（同赛事同名项目可多团队）
+	// 同名项目多奖取高级由 countOtherAwardMemberships（项目+学生）保证
+	// 注意：数据库需手动 DROP INDEX idx_award_project（GORM AutoMigrate 不删旧索引）
 	MembersMigrated   bool    `gorm:"not null;default:false" json:"-"`
 	AwardCategory     string  `gorm:"type:varchar(30)" json:"award_category"`
 	LevelRank         int     `gorm:"column:level_rank;default:99;comment:排序权重" json:"level_rank"`
