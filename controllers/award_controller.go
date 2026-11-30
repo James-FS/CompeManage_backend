@@ -1661,9 +1661,8 @@ func validateStudentAwardDetails(kind, category, level string, date time.Time, m
 	if len([]rune(remark)) > 2000 {
 		return errors.New("备注不能超过2000字")
 	}
-	if len(advisors) == 0 {
-		return errors.New("请填写指导老师")
-	}
+	// 2026-11-30 修改：指导老师可为空（校外指导老师无法在系统选择）。
+	// 只校验已填写的指导老师姓名非空（填了但没填姓名则报错）。
 	for _, a := range advisors {
 		if strings.TrimSpace(a.Name) == "" || len([]rune(a.Name)) > 100 || len([]rune(a.College)) > 255 {
 			return errors.New("指导老师姓名不能为空且不能超过100字，单位不能超过255字")
