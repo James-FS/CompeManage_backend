@@ -17,8 +17,10 @@ import (
 )
 
 func resolveStudentAwardAdvisors(tx *gorm.DB, input []models.AdvisorInfo) ([]models.AdvisorInfo, error) {
+	// 2026-11-30 修改：指导老师可为空（校外指导老师无法在系统选择）。
+	// 旧逻辑 len(input)==0 报"请选择指导老师"，现改为允许空。
 	if len(input) == 0 {
-		return nil, errors.New("请选择指导老师")
+		return []models.AdvisorInfo{}, nil
 	}
 	pairs := make([]models.AdvisorInfo, 0, len(input))
 	seen := map[string]bool{}
