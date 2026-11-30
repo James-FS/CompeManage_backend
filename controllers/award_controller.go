@@ -922,12 +922,9 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 		}
 	}
 
-	for _, projectAward := range projectAwards {
-		if projectAward.ID != resubmitAwardID {
-			utils.BadRequest(c, "该赛事已存在同名项目奖项，不能自动合并；如需更正，请联系管理员")
-			return
-		}
-	}
+	// 2026-11-30 放开：同名项目多团队可录（不同 RegID）。
+	// 同名项目多奖取高级由 countOtherAwardMemberships（项目+学生维度）保证。
+	// 旧逻辑拦截同名项目全校唯一，导致多团队做同题目被拒。
 
 	if resubmitAwardID != 0 {
 		var current models.Award

@@ -345,6 +345,8 @@ func TestSubmitSupplement_SameProjectConflict(t *testing.T) {
 	c.Set("user_id", uint(11))
 	SubmitStudentAwardSupplement(c)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "该赛事已存在同名项目奖项")
+	// 2026-11-30 放开：同名项目多团队可录（不再拦截）。
+	// 同名项目多奖取高级由 countOtherAwardMemberships（项目+学生维度）保证。
+	// 此断言验证：同名项目存在时不再报"该赛事已存在同名项目奖项"。
+	assert.NotContains(t, w.Body.String(), "该赛事已存在同名项目奖项")
 }
