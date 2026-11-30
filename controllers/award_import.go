@@ -848,21 +848,31 @@ func validateAwardRows(tx *gorm.DB, compID uint, input []AwardImportRow, require
 				fail("该团队已有待审核或驳回奖项，不能通过导入覆盖")
 				continue
 			}
-			r.Existing = lookup.memberships[user.ID][a.ID]
+			// 2026-11-30 map 结构改为 studentID -> projectKey -> awardID
+			// 检查该学生是否在 a.ID 这个 Award 里（遍历所有 project_key）
+			for _, byProject := range lookup.memberships[user.ID] {
+				if byProject[a.ID] {
+					r.Existing = true
+					break
+				}
+			}
 		}
 		excludedAwardID := uint(0)
 		if r.Existing {
 			excludedAwardID = r.AwardID
 		}
+		// 2026-11-30 修改：按项目维度（project_key）检查，同赛事不同项目可多条。
+		// 旧逻辑按赛事维度（跨项目）拦截，导致一人多项目/多赛道被拒。
+		pk := database.AwardProjectKey(r.ProjectName)
 		otherMembership := false
-		for awardID := range lookup.memberships[user.ID] {
+		for awardID := range lookup.memberships[user.ID][pk] {
 			if awardID != excludedAwardID {
 				otherMembership = true
 				break
 			}
 		}
 		if otherMembership {
-			fail("该学生在本赛事已有其他获奖记录")
+			fail("该学生在本项目已有其他获奖记录")
 			continue
 		}
 	}
