@@ -154,8 +154,8 @@ func TestResubmitRegistration_SubTrackFormatMatchThenAdvisorRequired(t *testing.
 	c.Set("user_id", uint(1))
 	ResubmitRegistration(c)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "必须填写指导老师")
+	// 2026-11-30 改为可选：指导老师可为空（不再报错）。
+	assert.NotContains(t, w.Body.String(), "必须填写指导老师")
 }
 
 func TestResubmitRegistration_AdvisorMarshalThenSaveError(t *testing.T) {

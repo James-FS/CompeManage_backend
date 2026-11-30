@@ -586,10 +586,12 @@ func SubmitRegistration(c *gin.Context) {
 		return
 	}
 
-	if comp.Detail.NeedAdvisor == 2 && len(req.AdvisorInfo) == 0 {
-		utils.BadRequest(c, "该赛事要求必须填写指导老师")
-		return
-	}
+	// 2026-11-30 修改：指导老师可为空（同学找不到指导老师可自己参赛）。
+	// 旧规则 NeedAdvisor==2 强制必填，现改为可选。
+	// if comp.Detail.NeedAdvisor == 2 && len(req.AdvisorInfo) == 0 {
+	// 	utils.BadRequest(c, "该赛事要求必须填写指导老师")
+	// 	return
+	// }
 
 	var leader models.User
 	if err := database.DB.WithContext(c.Request.Context()).Where("username = ?", req.Leader.StuID).First(&leader).Error; err != nil {
@@ -1404,10 +1406,11 @@ func ResubmitRegistration(c *gin.Context) {
 		return
 	}
 
-	if detail.NeedAdvisor == 2 && len(req.AdvisorInfo) == 0 {
-		utils.BadRequest(c, "该赛事要求必须填写指导老师")
-		return
-	}
+	// 2026-11-30 修改：指导老师可为空（同学找不到指导老师可自己参赛）。
+	// if detail.NeedAdvisor == 2 && len(req.AdvisorInfo) == 0 {
+	// 	utils.BadRequest(c, "该赛事要求必须填写指导老师")
+	// 	return
+	// }
 
 	if !validateRegistrationMembers(c, &req) {
 		return
