@@ -898,13 +898,19 @@ func validateAwardRows(tx *gorm.DB, compID uint, input []AwardImportRow, require
 	return result, bad, nil
 }
 
-// countOtherAwardMemberships checks the event-wide student uniqueness rule.
+// countOtherAwardMemberships checks the project-level student uniqueness rule.
+// 2026-11-30 修改：按项目（project_name）维度限制，同一赛事不同项目可多条。
+// 旧规则：同一赛事一个学生只能一条（拦截多项目/多赛道申报）。
+// 新规则：同一赛事同一项目只能一条（多奖取高级由管理员更正），不同项目可多条。
 // excludeMemberID is used when correcting a member; excludeAwardID is used
 // when validating an idempotent import or resubmitting a rejected award.
-func countOtherAwardMemberships(tx *gorm.DB, compID, studentID, excludeMemberID, excludeAwardID uint) (int64, error) {
+func countOtherAwardMemberships(tx *gorm.DB, compID, studentID uint, projectName string, excludeMemberID, excludeAwardID uint) (int64, error) {
 	query := tx.Model(&models.AwardMember{}).
 		Joins("JOIN awards ON awards.id = award_members.award_id").
 		Where("awards.comp_id = ? AND awards.delete_time IS NULL AND award_members.student_id = ?", compID, studentID)
+	if projectName != "" {
+		query = query.Where("awards.project_name = ?", projectName)
+	}
 	if excludeMemberID != 0 {
 		query = query.Where("award_members.id <> ?", excludeMemberID)
 	}
@@ -1147,7 +1153,7 @@ func UpdateAwardMember(c *gin.Context) {
 				}
 				return err
 			}
-			count, err := countOtherAwardMemberships(tx, a.CompID, user.ID, m.ID, 0)
+			count, err := countOtherAwardMemberships(tx, a.CompID, user.ID, a.ProjectName, m.ID, 0)
 			if err != nil {
 				return err
 			}

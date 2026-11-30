@@ -911,7 +911,7 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 	}
 	participantIDs[leaderID] = true
 	for memberID := range participantIDs {
-		count, err := countOtherAwardMemberships(tx, req.CompID, memberID, 0, resubmitAwardID)
+		count, err := countOtherAwardMemberships(tx, req.CompID, memberID, req.TeamName, 0, resubmitAwardID)
 		if err != nil {
 			utils.InternalServerError(c, "查询赛事获奖记录失败", err)
 			return
