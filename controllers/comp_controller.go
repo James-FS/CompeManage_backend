@@ -249,8 +249,9 @@ func competitionDirectoryQuery(c *gin.Context, req CompListReq) (*gorm.DB, bool)
 	}
 
 	if req.College != "" {
-		query = query.Where(`EXISTS (SELECT 1 FROM users unit_manager
-			WHERE unit_manager.id = comp_directories.manager_id AND unit_manager.delete_time IS NULL AND unit_manager.college = ?)`, req.College)
+		// 2026-11-30 修复：所属单位筛选按 college_id（承办学院）过滤，不是 manager.college（负责人单位）。
+		// 旧实现按 manager.college 过滤导致院管理员只看到负责人是本学院的赛事（漏掉其他负责人的赛事）。
+		query = query.Joins("LEFT JOIN colleges ON comp_directories.college_id = colleges.id").Where("colleges.name = ?", req.College)
 	}
 
 	if req.Year != "" {
