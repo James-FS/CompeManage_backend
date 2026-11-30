@@ -793,7 +793,9 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 		regID = existingReg.ID
 		resubmitAwardID = existingAward.ID
 	} else if existingRegFound {
-		err := tx.Where("reg_id = ?", regID).First(&existingAward).Error
+		// 2026-11-30 改为按项目维度（project_name）查询：同赛事多项目可录。
+		// 旧逻辑按 reg_id（同赛事同队长一个报名）→ 同赛事第二个项目复用 reg_id 被拦截。
+		err := tx.Where("comp_id = ? AND project_name = ?", req.CompID, req.TeamName).First(&existingAward).Error
 		if err == nil {
 			switch existingAward.Status {
 			case "rejected":
