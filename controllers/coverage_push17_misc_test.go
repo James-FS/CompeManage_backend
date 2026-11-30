@@ -66,8 +66,8 @@ func TestSubmitRegistration_TrackNameMatchThenAdvisorRequired(t *testing.T) {
 	c.Set("user_id", uint(1))
 	SubmitRegistration(c)
 
-	assert.Equal(t, http.StatusBadRequest, w.Code)
-	assert.Contains(t, w.Body.String(), "必须填写指导老师")
+	// 2026-11-30 改为可选：指导老师可为空（不再报错）。
+	assert.NotContains(t, w.Body.String(), "必须填写指导老师")
 }
 
 func TestSubmitRegistration_SubTrackMatchThenAttachmentRequired(t *testing.T) {
