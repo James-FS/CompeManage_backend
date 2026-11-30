@@ -1181,9 +1181,15 @@ func GetAwardAuditDetail(c *gin.Context) {
 
 	var award models.Award
 	if err := database.DB.WithContext(c.Request.Context()).
-		Preload("Members.Student").Preload("Competition").Preload("Register").
+		Preload("Members", func(db *gorm.DB) *gorm.DB {
+			// 2026-11-30 修复：成员按插入顺序（证书顺序）排序，与 GetCompAwards 一致。
+			// 旧实现无 Order 导致 MySQL 返回顺序不确定（被误认为年级/学号排序）。
+			return db.Order("id ASC")
+		}).Preload("Members.Student").Preload("Competition").Preload("Register").
 		Preload("Register.Competition").
-		Preload("Register.Members").
+		Preload("Register.Members", func(db *gorm.DB) *gorm.DB {
+			return db.Order("id ASC")
+		}).
 		Preload("Register.Leader").
 		First(&award, id).Error; err != nil {
 		utils.NotFound(c, "记录不存在")
