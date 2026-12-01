@@ -446,5 +446,6 @@ func SaveSummary(c *gin.Context) {
 		}
 	}
 
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "保存成功", summary)
 }

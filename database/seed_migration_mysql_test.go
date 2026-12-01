@@ -1,6 +1,7 @@
 package database
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -63,7 +64,7 @@ func newSeedMySQLTestDB(t *testing.T) *gorm.DB {
 	DB = db
 	require.NoError(t, db.Exec("SET FOREIGN_KEY_CHECKS=0").Error)
 	require.NoError(t, db.AutoMigrate(
-		&models.User{}, &models.Role{}, &models.Permission{}, &models.UserRole{}, &models.College{},
+		&models.User{}, &models.Role{}, &models.Permission{}, &models.UserRole{}, &models.College{}, &models.PermissionDefaultsMigration{},
 		&models.CompDirectory{}, &models.CompDetail{}, // 迁移决策需要查"是否管理赛事"
 	))
 	require.NoError(t, db.Exec("SET FOREIGN_KEY_CHECKS=1").Error)
@@ -212,4 +213,81 @@ func TestUserRoleMigrationMySQL_FullCycle(t *testing.T) {
 	var cnt int64
 	require.NoError(t, db.Raw("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'backup_migration_test'").Scan(&cnt).Error)
 	require.EqualValues(t, 1, cnt)
+}
+
+func TestInitDataMySQL_PreservesRolePermissionChanges(t *testing.T) {
+	db := newSeedMySQLTestDB(t)
+	InitData()
+
+	var role models.Role
+	require.NoError(t, db.Where("role_code = ?", "competition_manager").First(&role).Error)
+	var permission models.Permission
+	require.NoError(t, db.Where("code = ?", "award:audit").First(&permission).Error)
+	link := db.Where("role_id = ? AND permission_id = ?", role.ID, permission.ID)
+	require.EqualValues(t, 1, link.Delete(&models.RolePermission{}).RowsAffected)
+	require.NoError(t, db.Model(&role).UpdateColumn("permission_version", gorm.Expr("permission_version + 1")).Error)
+	require.NoError(t, db.First(&role, role.ID).Error)
+	version := role.PermissionVersion
+
+	InitData()
+	var count int64
+	require.NoError(t, db.Model(&models.RolePermission{}).
+		Where("role_id = ? AND permission_id = ?", role.ID, permission.ID).Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.First(&role, role.ID).Error)
+	require.Equal(t, version, role.PermissionVersion)
+}
+
+func TestCollegeAdvisorDefaultsUpgradesOnceMySQL(t *testing.T) {
+	db := newSeedMySQLTestDB(t)
+	InitData()
+	var role models.Role
+	require.NoError(t, db.Where("role_code = ?", "college_admin").First(&role).Error)
+	var permission models.Permission
+	require.NoError(t, db.Where("code = ?", "award:advisor:list").First(&permission).Error)
+	// Recreate the state of an older installation with the permission definition but no default grant.
+	require.NoError(t, db.Where("name = ?", "20261202_college_advisor_award_defaults").Delete(&models.PermissionDefaultsMigration{}).Error)
+	removeGrant := func() {
+		require.NoError(t, db.Where("role_id = ? AND permission_id = ?", role.ID, permission.ID).Delete(&models.RolePermission{}).Error)
+	}
+	countGrant := func() int64 {
+		var count int64
+		require.NoError(t, db.Model(&models.RolePermission{}).Where("role_id = ? AND permission_id = ?", role.ID, permission.ID).Count(&count).Error)
+		return count
+	}
+	removeGrant()
+	InitData()
+	require.EqualValues(t, 1, countGrant())
+	removeGrant()
+	InitData()
+	require.Zero(t, countGrant())
+}
+
+func TestCacheOutboxFollowsBusinessTransactionMySQL(t *testing.T) {
+	db := newSeedMySQLTestDB(t)
+	require.NoError(t, db.AutoMigrate(&models.Notice{}, &models.CacheInvalidationEvent{}))
+	require.NoError(t, InstallCacheInvalidationOutbox(db))
+
+	cancelled := errors.New("simulate transaction roll back")
+	require.ErrorIs(t, db.Transaction(func(tx *gorm.DB) error {
+		require.NoError(t, tx.Create(&models.Notice{Title: "rolled-back notice"}).Error)
+		var count int64
+		require.NoError(t, tx.Model(&models.CacheInvalidationEvent{}).Count(&count).Error)
+		require.EqualValues(t, 1, count)
+		return cancelled
+	}), cancelled)
+	var count int64
+	require.NoError(t, db.Model(&models.CacheInvalidationEvent{}).Count(&count).Error)
+	require.Zero(t, count)
+
+	notice := models.Notice{Title: "committed notice"}
+	require.NoError(t, db.Create(&notice).Error)
+	require.NoError(t, db.Model(&notice).Update("status", 1).Error)
+	require.NoError(t, db.Delete(&notice).Error)
+	var events []models.CacheInvalidationEvent
+	require.NoError(t, db.Find(&events).Error)
+	require.Len(t, events, 3)
+	for _, event := range events {
+		require.Equal(t, models.NoticeListCache, event.Namespace)
+	}
 }

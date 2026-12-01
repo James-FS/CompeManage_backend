@@ -19,7 +19,7 @@ func TestEnsureSummaryPermissionsMySQL_Backfills(t *testing.T) {
 		assert.NoError(t, db.Create(&models.Role{RoleName: code, RoleCode: code}).Error)
 	}
 
-	ensureSummaryPermissions()
+	(&permissionSeed{db: DB}).ensureSummaryPermissions()
 
 	var summaryDir models.Permission
 	assert.NoError(t, db.Where("code = ?", "summary").First(&summaryDir).Error)
@@ -37,7 +37,7 @@ func TestEnsureSummaryPermissionsMySQL_Backfills(t *testing.T) {
 	assert.Greater(t, rolePermissionCount(t, db, "competition_manager"), int64(0))
 
 	// 幂等：再跑不重复建权限
-	ensureSummaryPermissions()
+	(&permissionSeed{db: DB}).ensureSummaryPermissions()
 	var cnt int64
 	db.Model(&models.Permission{}).Where("code LIKE ?", "summary%").Count(&cnt)
 	assert.EqualValues(t, 4, cnt) // summary 目录 + 3 个子权限

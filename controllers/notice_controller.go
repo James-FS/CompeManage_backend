@@ -5,7 +5,6 @@ import (
 	"CompeManage_backend/middleware"
 	"CompeManage_backend/models"
 	"CompeManage_backend/utils"
-	"context"
 	"crypto/md5"
 	"encoding/json"
 	"fmt"
@@ -15,18 +14,6 @@ import (
 	"gorm.io/gorm"
 	"strconv"
 )
-
-// clearNoticeListCache 删除通知列表相关的所有缓存
-func clearNoticeListCache(ctx context.Context) {
-	rdb := middleware.GetRedisClient()
-	if rdb == nil {
-		return
-	}
-	iter := rdb.Scan(ctx, 0, "cache:notice_list:*", 0).Iterator()
-	for iter.Next(ctx) {
-		rdb.Del(ctx, iter.Val())
-	}
-}
 
 // GetNoticeList 处理"通知列表+筛选"接口
 func GetNoticeList(c *gin.Context) {
@@ -49,17 +36,8 @@ func GetNoticeList(c *gin.Context) {
 	// 构造缓存 key（包含所有筛选参数）
 	cacheKeyRaw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%d",
 		compIDStr, isLatestStr, statusStr, startTime, endTime, page, pageSize)
-	cacheKey := fmt.Sprintf("cache:notice_list:%x", md5.Sum([]byte(cacheKeyRaw)))
-
-	rdb := middleware.GetRedisClient()
 	ctx := c.Request.Context()
-
-	// 先查 Redis 缓存
-	// 先查 Redis 缓存（Redis 未配置时直接走数据库，避免空指针）
-	cacheData := ""
-	if rdb != nil {
-		cacheData, _ = rdb.Get(ctx, cacheKey).Result()
-	}
+	cacheKey, cacheData := middleware.ReadVersionedCache(ctx, middleware.NoticeListCache, fmt.Sprintf("%x", md5.Sum([]byte(cacheKeyRaw))))
 	if cacheData != "" {
 		var resp gin.H
 		if json.Unmarshal([]byte(cacheData), &resp) == nil {
@@ -113,19 +91,8 @@ func GetNoticeList(c *gin.Context) {
 		return
 	}
 
-	// 异步写入 Redis 缓存
 	respData := gin.H{"list": noticeList, "total": total, "page": page}
-	go func() {
-		asyncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		data, err := json.Marshal(respData)
-		if err != nil {
-			return
-		}
-		if rdb != nil {
-			rdb.Set(asyncCtx, cacheKey, data, 5*time.Minute)
-		}
-	}()
+	middleware.CacheJSON(ctx, cacheKey, respData, 5*time.Minute)
 
 	utils.Success(c, respData)
 }
@@ -205,8 +172,7 @@ func CreateNotice(c *gin.Context) {
 	}
 
 	// 5. 返回发布结果（包含附件URL）
-	clearNoticeListCache(c.Request.Context())
-	clearNoticeListCache(c.Request.Context())
+	middleware.InvalidateCaches(c.Request.Context(), middleware.NoticeListCache)
 	utils.Success(c, gin.H{"notice": notice})
 }
 
@@ -261,7 +227,7 @@ func CreateCompNotice(c *gin.Context) {
 		utils.InternalServerError(c, "发布赛事通知失败", err)
 		return
 	}
-	clearNoticeListCache(c.Request.Context())
+	middleware.InvalidateCaches(c.Request.Context(), middleware.NoticeListCache)
 	utils.Success(c, gin.H{"notice": notice})
 }
 
@@ -316,7 +282,7 @@ func PublishNotice(c *gin.Context) {
 	}
 
 	// 5. 返回发布结果
-	clearNoticeListCache(c.Request.Context())
+	middleware.InvalidateCaches(c.Request.Context(), middleware.NoticeListCache)
 	utils.Success(c, gin.H{
 		"notice": notice,
 		"msg":    "通知发布成功",
@@ -364,7 +330,7 @@ func RevokeNotice(c *gin.Context) {
 
 	notice.Status = 0
 	notice.UpdatedAt = now
-	clearNoticeListCache(c.Request.Context())
+	middleware.InvalidateCaches(c.Request.Context(), middleware.NoticeListCache)
 	utils.Success(c, gin.H{
 		"notice": notice,
 		"msg":    "通知已撤回",
@@ -448,7 +414,7 @@ func UpdateNotice(c *gin.Context) {
 
 	// 7. 返回更新后的通知
 	database.DB.WithContext(c.Request.Context()).First(&notice, noticeID)
-	clearNoticeListCache(c.Request.Context())
+	middleware.InvalidateCaches(c.Request.Context(), middleware.NoticeListCache)
 	utils.Success(c, gin.H{"notice": notice})
 }
 
@@ -487,6 +453,6 @@ func DeleteNotice(c *gin.Context) {
 	}
 
 	// 4. 返回删除结果
-	clearNoticeListCache(c.Request.Context())
+	middleware.InvalidateCaches(c.Request.Context(), middleware.NoticeListCache)
 	utils.Success(c, gin.H{"msg": "通知删除成功"})
 }

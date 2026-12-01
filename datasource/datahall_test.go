@@ -2,9 +2,12 @@ package datasource
 
 import (
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -13,6 +16,7 @@ import (
 	"CompeManage_backend/middleware"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/assert"
 	"gorm.io/driver/mysql"
@@ -82,14 +86,14 @@ func TestGetAccessToken_Success(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	tok, err := getAccessToken()
+	tok, err := getDataHallToken(tokenCacheKey, "")
 	assert.NoError(t, err)
 	assert.Equal(t, "tok123", tok)
 }
 
 func TestGetAccessToken_RequestError(t *testing.T) {
 	withDataHall(t, "http://127.0.0.1:1") // 必然连接失败
-	_, err := getAccessToken()
+	_, err := getDataHallToken(tokenCacheKey, "")
 	assert.ErrorContains(t, err, "获取 token 请求失败")
 }
 
@@ -100,7 +104,7 @@ func TestGetAccessToken_BadJSON(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	_, err := getAccessToken()
+	_, err := getDataHallToken(tokenCacheKey, "")
 	assert.ErrorContains(t, err, "解析 token 响应失败")
 }
 
@@ -111,7 +115,7 @@ func TestGetAccessToken_WrongCode(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	_, err := getAccessToken()
+	_, err := getDataHallToken(tokenCacheKey, "")
 	assert.ErrorContains(t, err, "code=40001")
 }
 
@@ -123,14 +127,14 @@ func TestGetAccessToken_RedisCacheHit(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", DB: 9})
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	if rdb.Ping(t.Context()).Err() != nil {
 		t.Skip("本地 Redis 不可用")
 	}
 	middleware.RedisClient = rdb
-	rdb.Set(t.Context(), tokenCacheKey, "cached-token", time.Minute)
+	rdb.Set(t.Context(), tokenCacheKey+":v2", "cached-token", time.Minute)
 
-	tok, err := getAccessToken()
+	tok, err := getDataHallToken(tokenCacheKey, "")
 	assert.NoError(t, err)
 	assert.Equal(t, "cached-token", tok)
 }
@@ -223,4 +227,74 @@ func TestFetchAllStudents_RequestError(t *testing.T) {
 	withDataHall(t, "http://127.0.0.1:1")
 	_, err := fetchAllStudents("tok")
 	assert.ErrorContains(t, err, "请求学生数据失败")
+}
+
+func TestDataHallTokenRefreshesOnceAndUsesUpstreamLifetime(t *testing.T) {
+	redisServer := miniredis.RunT(t)
+	previousRedis := middleware.RedisClient
+	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	middleware.RedisClient = client
+	t.Cleanup(func() { middleware.RedisClient = previousRedis; _ = client.Close() })
+	originalConfig := *config.AppConfig
+	t.Cleanup(func() { *config.AppConfig = originalConfig })
+
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"code":10000,"result":{"access_token":"fresh","expires_in":60}}`))
+	}))
+	t.Cleanup(api.Close)
+	config.AppConfig.DataHall.BaseURL = api.URL
+	require.NoError(t, redisServer.Set(tokenCacheKey+":v2", "stale"))
+
+	var tokens []string
+	_, err := fetchWithDataHallToken(tokenCacheKey, func(token string) (int, error) {
+		tokens = append(tokens, token)
+		return 0, errDataHallTokenInvalid
+	})
+	require.ErrorIs(t, err, errDataHallTokenInvalid)
+	require.Equal(t, []string{"stale", "fresh"}, tokens)
+	require.Greater(t, redisServer.TTL(tokenCacheKey+":v2"), 50*time.Second)
+	require.LessOrEqual(t, redisServer.TTL(tokenCacheKey+":v2"), 54*time.Second)
+}
+
+func TestDataHallCoalescesConcurrentTokenRefreshes(t *testing.T) {
+	redisServer := miniredis.RunT(t)
+	previousRedis := middleware.RedisClient
+	client := redis.NewClient(&redis.Options{Addr: redisServer.Addr()})
+	middleware.RedisClient = client
+	t.Cleanup(func() { middleware.RedisClient = previousRedis; _ = client.Close() })
+	originalConfig := *config.AppConfig
+	t.Cleanup(func() { *config.AppConfig = originalConfig })
+
+	const key = tokenCacheKey + ":v2"
+	require.NoError(t, redisServer.Set(key, "rejected"))
+	var calls atomic.Int32
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		time.Sleep(30 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"code":10000,"result":{"access_token":"current","expires_in":60}}`))
+	}))
+	t.Cleanup(api.Close)
+	config.AppConfig.DataHall.BaseURL = api.URL
+
+	type result struct {
+		token string
+		err   error
+	}
+	results := make(chan result, 3)
+	var group sync.WaitGroup
+	for range 3 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			token, err := getDataHallToken(tokenCacheKey, "rejected")
+			results <- result{token, err}
+		}()
+	}
+	group.Wait()
+	close(results)
+	for result := range results {
+		require.NoError(t, result.err)
+		require.Equal(t, "current", result.token)
+	}
+	require.EqualValues(t, 1, calls.Load())
 }

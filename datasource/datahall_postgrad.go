@@ -2,18 +2,16 @@ package datasource
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net/url"
+	"net/http"
 	"time"
 
 	"CompeManage_backend/config"
 	"CompeManage_backend/database"
-	"CompeManage_backend/middleware"
 	"CompeManage_backend/models"
 
 	"gorm.io/gorm"
@@ -46,50 +44,6 @@ type postgradDataResponse struct {
 	Result  postgradDataResult `json:"result"`
 }
 
-func getPostgradAccessToken() (string, error) {
-	if middleware.RedisClient != nil {
-		token, err := middleware.RedisClient.Get(context.Background(), postgradTokenCacheKey).Result()
-		if err == nil && token != "" {
-			return token, nil
-		}
-	}
-
-	authURL := fmt.Sprintf("%s/open_api/authentication/get_access_token?key=%s&secret=%s",
-		config.AppConfig.DataHall.BaseURL,
-		url.QueryEscape(config.AppConfig.DataHall.Key),
-		url.QueryEscape(config.AppConfig.DataHall.Secret),
-	)
-
-	resp, err := httpClient.Get(authURL)
-	if err != nil {
-		return "", fmt.Errorf("获取研究生 token 请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
-	if err != nil {
-		return "", fmt.Errorf("读取研究生 token 响应失败: %w", err)
-	}
-
-	var tr tokenResponse
-	if err := json.Unmarshal(body, &tr); err != nil {
-		return "", fmt.Errorf("解析研究生 token 响应失败: %w", err)
-	}
-
-	if tr.Code != 10000 {
-		return "", fmt.Errorf("获取研究生 token 失败: code=%d, msg=%s", tr.Code, tr.Message)
-	}
-
-	token := tr.Result.AccessToken
-
-	if middleware.RedisClient != nil {
-		middleware.RedisClient.Set(context.Background(), postgradTokenCacheKey, token, tokenTTL*time.Second)
-	}
-
-	log.Printf("[DataHall-Postgrad] token 获取成功，有效期 %d 秒", tr.Result.ExpiresIn)
-	return token, nil
-}
-
 func fetchAllPostgrad(token string) ([]postgradItem, error) {
 	var allPostgrad []postgradItem
 	page := 1
@@ -116,6 +70,10 @@ func fetchAllPostgrad(token string) ([]postgradItem, error) {
 			return nil, fmt.Errorf("请求研究生数据失败(page=%d): %w", page, err)
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			return nil, errDataHallTokenInvalid
+		}
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 		resp.Body.Close()
 		if err != nil {
@@ -133,6 +91,9 @@ func fetchAllPostgrad(token string) ([]postgradItem, error) {
 		}
 
 		if sr.Code != 10000 {
+			if dataHallTokenRejected(sr.Code, sr.Message) {
+				return nil, errDataHallTokenInvalid
+			}
 			return nil, fmt.Errorf("API 返回错误(page=%d): code=%d, msg=%s", page, sr.Code, sr.Message)
 		}
 
@@ -161,13 +122,7 @@ func SyncPostgrad() {
 	log.Println("[DataHall-Postgrad] ========== 开始同步研究生数据 ==========")
 	startTime := time.Now()
 
-	token, err := getPostgradAccessToken()
-	if err != nil {
-		log.Printf("[DataHall-Postgrad] 获取 token 失败: %v", err)
-		return
-	}
-
-	postgrads, err := fetchAllPostgrad(token)
+	postgrads, err := fetchWithDataHallToken(postgradTokenCacheKey, fetchAllPostgrad)
 	if err != nil {
 		log.Printf("[DataHall-Postgrad] 拉取研究生数据失败: %v", err)
 		return

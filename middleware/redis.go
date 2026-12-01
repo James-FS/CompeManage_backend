@@ -2,151 +2,198 @@ package middleware
 
 import (
 	"CompeManage_backend/config"
-	"context"
-	"errors"
-	"fmt"
-	"time"
-
 	"CompeManage_backend/logger"
+	"CompeManage_backend/models"
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"expvar"
+	"net"
+	"strconv"
+	"sync"
+	"time"
 
 	"github.com/redis/go-redis/v9"
 )
 
 var RedisClient *redis.Client
 
-// ClearAwardImportPermissionCache 清理院管理员新增填报权限的旧允许/拒绝缓存。
-func ClearAwardImportPermissionCache() error {
-	if RedisClient == nil {
-		return nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	var cursor uint64
-	for {
-		keys, next, err := RedisClient.Scan(ctx, cursor, "perm:*:award:import", 100).Result()
-		if err != nil {
-			return err
-		}
-		if len(keys) > 0 {
-			if err := RedisClient.Del(ctx, keys...).Err(); err != nil {
-				return err
-			}
-		}
-		cursor = next
-		if cursor == 0 {
-			return nil
-		}
-	}
-}
+const cacheTimeout = 150 * time.Millisecond
+
+const (
+	CompetitionListCache = models.CompetitionListCache
+	DashboardCache       = models.DashboardCache
+	NoticeListCache      = models.NoticeListCache
+)
+
+var cacheStats = expvar.NewMap("redis_cache")
+var pendingInvalidations sync.Map
 
 func InitRedis() {
 	host := config.GetString("redis.host")
-	port := config.GetInt("redis.port")
-	password := config.GetString("redis.password")
-	db := config.GetInt("redis.db")
-	maxRetries := config.GetInt("redis.max_retries")
-	poolSize := config.GetInt("redis.pool_size")
 	if host == "" {
 		host = "localhost"
 	}
+	port := config.GetInt("redis.port")
 	if port == 0 {
 		port = 6379
 	}
-	if maxRetries == 0 {
-		maxRetries = 3
-	}
+	poolSize := config.GetInt("redis.pool_size")
 	if poolSize == 0 {
-		poolSize = 50 // 增大连接池以支持高并发
+		poolSize = 50
 	}
 
 	RedisClient = redis.NewClient(&redis.Options{
-		Addr:                  fmt.Sprintf("%s:%d", host, port),
-		Password:              password,
-		DB:                    db,
-		MaxRetries:            maxRetries,
+		Addr:                  net.JoinHostPort(host, strconv.Itoa(port)),
+		Password:              config.GetString("redis.password"),
+		DB:                    config.GetInt("redis.db"),
+		MaxRetries:            config.GetInt("redis.max_retries"),
 		PoolSize:              poolSize,
-		DialTimeout:           5 * time.Second,
-		ReadTimeout:           3 * time.Second,
-		WriteTimeout:          3 * time.Second,
+		DialTimeout:           cacheTimeout,
+		ReadTimeout:           cacheTimeout,
+		WriteTimeout:          cacheTimeout,
 		ContextTimeoutEnabled: true,
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), cacheTimeout)
 	defer cancel()
 	if err := RedisClient.Ping(ctx).Err(); err != nil {
-		logger.Fatal("Redis连接失败",
-			"host", host,
-			"port", port,
-			"db", db,
-			"poolSize", poolSize,
-			"error", err)
+		logger.Error("Redis暂不可用，使用数据库处理缓存查询", "error", err)
+		return
 	}
-	logger.Info("Redis启动成功", "host", host, "port", port, "db", db)
+	logger.Info("Redis启动成功", "host", host, "port", port)
 }
 
 func GetRedisClient() *redis.Client { return RedisClient }
 
 func CloseRedis() error {
-	if RedisClient != nil {
-		if err := RedisClient.Close(); err != nil {
-			logger.Error("Redis连接关闭失败", "error", err)
-			return err
-		}
-		// 关闭后置空，与"未初始化"语义一致，避免残留已关闭客户端通过 nil 防护
-		RedisClient = nil
-		logger.Info("Redis连接已关闭")
-	}
-	return nil
-}
-
-// ClearUserPermissionCache 删除指定用户的全部权限判断缓存。
-// 使用 SCAN 避免 KEYS 阻塞 Redis，并对短暂错误进行有限重试。
-func ClearUserPermissionCache(userID uint) error {
 	if RedisClient == nil {
-		return errors.New("Redis客户端未初始化")
+		return nil
 	}
-	if userID == 0 {
-		return errors.New("用户ID无效")
-	}
-
-	var lastErr error
-	for attempt := 1; attempt <= 3; attempt++ {
-		if err := clearUserPermissionCacheOnce(userID); err == nil {
-			return nil
-		} else {
-			lastErr = err
-			logger.Error("清理用户权限缓存失败",
-				"userID", userID,
-				"attempt", attempt,
-				"error", err,
-			)
-		}
-		if attempt < 3 {
-			time.Sleep(time.Duration(attempt) * 100 * time.Millisecond)
-		}
-	}
-	return lastErr
+	err := RedisClient.Close()
+	RedisClient = nil
+	return err
 }
 
-func clearUserPermissionCacheOnce(userID uint) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+var errCacheUnavailable = errors.New("cache unavailable")
 
-	pattern := fmt.Sprintf("perm:%d:*", userID)
-	var cursor uint64
-	for {
-		keys, nextCursor, err := RedisClient.Scan(ctx, cursor, pattern, 100).Result()
-		if err != nil {
-			return fmt.Errorf("扫描权限缓存失败: %w", err)
+func CacheGet(ctx context.Context, key string) (string, error) {
+	if RedisClient == nil || key == "" {
+		return "", errCacheUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	value, err := RedisClient.WithTimeout(cacheTimeout).Get(ctx, key).Result()
+	switch {
+	case errors.Is(err, redis.Nil):
+		cacheStats.Add("miss", 1)
+	case err != nil:
+		cacheStats.Add("read_error", 1)
+	default:
+		cacheStats.Add("hit", 1)
+	}
+	return value, err
+}
+
+func CacheSet(ctx context.Context, key string, value any, ttl time.Duration) {
+	if RedisClient == nil || key == "" || ttl <= 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	if err := RedisClient.WithTimeout(cacheTimeout).Set(ctx, key, value, ttl).Err(); err != nil {
+		cacheStats.Add("write_error", 1)
+	}
+}
+
+// CacheJSON refills data on a miss. Redis failures use the database response directly.
+func CacheJSON(ctx context.Context, key string, value any, ttl time.Duration) {
+	if key == "" {
+		return
+	}
+	payload, err := json.Marshal(value)
+	if err != nil {
+		cacheStats.Add("encode_error", 1)
+		return
+	}
+	CacheSet(ctx, key, payload, ttl)
+}
+
+func ReadVersionedCache(ctx context.Context, namespace, suffix string) (key, value string) {
+	key = VersionedCacheKey(ctx, namespace, suffix)
+	value, err := CacheGet(ctx, key)
+	if err != nil && !errors.Is(err, redis.Nil) {
+		cacheStats.Add("fallback", 1)
+		return "", ""
+	}
+	return key, value
+}
+
+// VersionedCacheKey snapshots the generation before the database read. A late refill
+// can only write to the generation it started with, even after Redis loses a version key.
+func VersionedCacheKey(ctx context.Context, namespace, suffix string) string {
+	if RedisClient == nil {
+		return ""
+	}
+	key := "cache:generation:" + namespace
+	cacheCtx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	client := RedisClient.WithTimeout(cacheTimeout)
+	if pending, exists := pendingInvalidations.Load(namespace); exists {
+		if err := client.Set(cacheCtx, key, rand.Text(), 0).Err(); err != nil {
+			cacheStats.Add("invalidation_retry_error", 1)
+			return ""
 		}
-		if len(keys) > 0 {
-			if err := RedisClient.Del(ctx, keys...).Err(); err != nil {
-				return fmt.Errorf("删除权限缓存失败: %w", err)
-			}
-		}
-		cursor = nextCursor
-		if cursor == 0 {
-			return nil
+		pendingInvalidations.CompareAndDelete(namespace, pending)
+	}
+	version, err := client.Get(cacheCtx, key).Result()
+	if errors.Is(err, redis.Nil) {
+		version = rand.Text()
+		created, setErr := client.SetNX(cacheCtx, key, version, 0).Result()
+		err = setErr
+		if err == nil && !created {
+			version, err = client.Get(cacheCtx, key).Result()
 		}
 	}
+	if err != nil || version == "" {
+		cacheStats.Add("generation_read_error", 1)
+		return ""
+	}
+	return "cache:" + namespace + ":" + version + ":" + suffix
+}
+
+// InvalidateCaches runs after a successful database write, even if the caller disconnected.
+func InvalidateCaches(ctx context.Context, namespaces ...string) {
+	if RedisClient == nil || len(namespaces) == 0 {
+		return
+	}
+	if err := rotateCacheVersions(context.WithoutCancel(ctx), namespaces); err != nil {
+		cacheStats.Add("invalidation_error", 1)
+		for _, namespace := range namespaces {
+			pendingInvalidations.Store(namespace, rand.Text())
+		}
+		logger.Error("Redis缓存失效失败", "namespaces", namespaces, "error", err)
+	}
+}
+
+func rotateCacheVersions(ctx context.Context, namespaces []string) error {
+	if RedisClient == nil {
+		return errCacheUnavailable
+	}
+	ctx, cancel := context.WithTimeout(ctx, cacheTimeout)
+	defer cancel()
+	values := make([]any, 0, 2*len(namespaces))
+	for _, namespace := range namespaces {
+		values = append(values, "cache:generation:"+namespace, rand.Text())
+	}
+	return RedisClient.WithTimeout(cacheTimeout).MSet(ctx, values...).Err()
+}
+
+func RedisCacheStats() map[string]int64 {
+	stats := make(map[string]int64)
+	cacheStats.Do(func(entry expvar.KeyValue) {
+		stats[entry.Key] = entry.Value.(*expvar.Int).Value()
+	})
+	return stats
 }

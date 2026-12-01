@@ -1094,7 +1094,7 @@ func ConfirmReviewResult(c *gin.Context) {
 		return
 	}
 
-	clearReviewCompListCache(c.Request.Context())
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "获奖名单已生成", gin.H{"total_awards": rankIdx})
 }
 

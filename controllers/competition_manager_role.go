@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"CompeManage_backend/database"
-	"CompeManage_backend/middleware"
 	"CompeManage_backend/models"
 	"log/slog"
 
@@ -143,15 +142,6 @@ func finalizeRolePromotions(c *gin.Context, promotions []RolePromotion, reason s
 				"reason", reason,
 				"error", err,
 			)
-		}
-		if err := middleware.ClearUserPermissionCache(p.UserID); err != nil {
-			if qErr := middleware.QueuePermissionCacheInvalidation(p.UserID, err); qErr != nil {
-				slog.Error("权限缓存清理与入队均失败",
-					"user_id", p.UserID,
-					"cache_error", err,
-					"queue_error", qErr,
-				)
-			}
 		}
 		slog.Info("自动提升赛事负责人",
 			"operator_id", operatorID,

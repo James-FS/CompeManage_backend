@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"time"
 
 	"CompeManage_backend/config"
@@ -56,6 +57,10 @@ func fetchAllDepartments(token string) ([]deptItem, error) {
 			return nil, fmt.Errorf("请求机构数据失败(page=%d): %w", page, err)
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			return nil, errDataHallTokenInvalid
+		}
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 		resp.Body.Close()
 		if err != nil {
@@ -73,6 +78,9 @@ func fetchAllDepartments(token string) ([]deptItem, error) {
 		}
 
 		if dr.Code != 10000 {
+			if dataHallTokenRejected(dr.Code, dr.Message) {
+				return nil, errDataHallTokenInvalid
+			}
 			return nil, fmt.Errorf("API 返回错误(page=%d): code=%d, msg=%s", page, dr.Code, dr.Message)
 		}
 
@@ -101,13 +109,7 @@ func SyncDepartments() {
 	log.Println("[DataHall-Dept] ========== 开始同步部门数据 ==========")
 	startTime := time.Now()
 
-	token, err := getAccessToken()
-	if err != nil {
-		log.Printf("[DataHall-Dept] 获取 token 失败: %v", err)
-		return
-	}
-
-	depts, err := fetchAllDepartments(token)
+	depts, err := fetchWithDataHallToken(tokenCacheKey, fetchAllDepartments)
 	if err != nil {
 		log.Printf("[DataHall-Dept] 拉取机构数据失败: %v", err)
 		return

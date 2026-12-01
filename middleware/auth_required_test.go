@@ -56,7 +56,7 @@ func TestAuthRequired_InvalidToken(t *testing.T) {
 }
 
 func TestAuthRequired_DBError(t *testing.T) {
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 
 	mock.ExpectQuery("SELECT .* FROM `users`").WillReturnError(fmt.Errorf("db error"))
@@ -67,7 +67,7 @@ func TestAuthRequired_DBError(t *testing.T) {
 }
 
 func TestAuthRequired_RoleCountInvalid(t *testing.T) {
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 
 	cols := []string{"role_id", "permission_version", "role_code", "managed_college_id"}
@@ -88,7 +88,7 @@ func TestAuthRequired_RoleCountInvalid(t *testing.T) {
 }
 
 func TestAuthRequired_Success(t *testing.T) {
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 
 	mock.ExpectQuery("SELECT .* FROM `users`").

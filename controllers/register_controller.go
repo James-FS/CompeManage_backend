@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -317,6 +318,9 @@ func SaveRegConfig(c *gin.Context) {
 		}
 	}
 
+	invalidate := sync.OnceFunc(func() { clearCompListCache(c.Request.Context()) })
+	defer invalidate()
+
 	// 首次创建时 NeedRegAudit=0 可能被数据库默认值(default:1)覆盖，强制回写以保证配置立即生效。
 	if err := database.DB.WithContext(c.Request.Context()).Model(&models.CompDetail{}).
 		Where("comp_id = ?", req.CompID).
@@ -340,6 +344,7 @@ func SaveRegConfig(c *gin.Context) {
 		now := time.Now()
 		warnings := syncReviewTasks(c, req.CompID, req.ExpertIDs, scope.UserID, now, req.ForceCloseReview, "")
 		if len(warnings) > 0 {
+			invalidateDashboard(c.Request.Context())
 			utils.SuccessWithMessage(c, "报名设置保存成功，但有警告："+strings.Join(warnings, "；"), detail)
 			return
 		}
@@ -361,9 +366,9 @@ func SaveRegConfig(c *gin.Context) {
 		return
 	}
 
-	clearCompListCache(c.Request.Context())
 	clearReviewCompListCache(c.Request.Context())
 
+	invalidate()
 	utils.SuccessWithMessage(c, "报名设置保存成功", detail)
 }
 
@@ -661,6 +666,7 @@ func SubmitRegistration(c *gin.Context) {
 		return
 	}
 
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "报名提交成功", nil)
 }
 
@@ -1158,7 +1164,9 @@ func AuditRegister(c *gin.Context) {
 	if reg.Competition.Detail.NeedRegAudit == 0 {
 		if reg.Status == 0 {
 			// 裸模型更新，避免 GORM 将 Preload 的 Competition/Detail 关联一起 Upsert 回写
-			_ = update.Updates(map[string]interface{}{"status": 1, "reject_reason": ""}).Error
+			if result := update.Updates(map[string]interface{}{"status": 1, "reject_reason": ""}); result.Error == nil && result.RowsAffected > 0 {
+				invalidateDashboard(c.Request.Context())
+			}
 		}
 		utils.BadRequest(c, "该赛事已设置为免审核，报名会自动通过")
 		return
@@ -1190,6 +1198,7 @@ func AuditRegister(c *gin.Context) {
 		return
 	}
 
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "审核完成", nil)
 }
 
@@ -1247,7 +1256,9 @@ func GetMyRegStatus(c *gin.Context) {
 
 	if reg.Status == 0 && reg.Competition.Detail.NeedRegAudit == 0 {
 		reg.Status = 1
-		_ = database.DB.WithContext(c.Request.Context()).Model(&models.Register{}).Where("id = ?", reg.ID).Update("status", 1).Error
+		if result := database.DB.WithContext(c.Request.Context()).Model(&models.Register{}).Where("id = ?", reg.ID).Update("status", 1); result.Error == nil && result.RowsAffected > 0 {
+			invalidateDashboard(c.Request.Context())
+		}
 	}
 
 	type MemberResp struct {
@@ -1498,6 +1509,7 @@ func ResubmitRegistration(c *gin.Context) {
 		return
 	}
 
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "重新提交成功", nil)
 }
 func GetMyRegList(c *gin.Context) {
@@ -1651,7 +1663,9 @@ func SubmitWork(c *gin.Context) {
 	if reg.Status == 0 && reg.Competition.Detail.NeedRegAudit == 0 {
 		reg.Status = 1
 		// 裸模型更新，避免 GORM 将 Preload 的 Competition/Detail 关联一起 Upsert 回写
-		_ = database.DB.WithContext(c.Request.Context()).Model(&models.Register{}).Where("id = ?", reg.ID).Update("status", 1).Error
+		if result := database.DB.WithContext(c.Request.Context()).Model(&models.Register{}).Where("id = ?", reg.ID).Update("status", 1); result.Error == nil && result.RowsAffected > 0 {
+			invalidateDashboard(c.Request.Context())
+		}
 	}
 
 	if reg.Status != 1 && reg.Status != 4 {

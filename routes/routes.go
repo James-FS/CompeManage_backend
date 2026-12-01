@@ -41,6 +41,10 @@ func SetupRoutes(r *gin.Engine) {
 	apiGroup := r.Group("/api")
 	{
 		apiGroup.POST("/login", controllers.Login)
+		apiGroup.GET("/auth/me", middleware.AuthRequired(), controllers.GetCurrentSession)
+		apiGroup.GET("/perm/cache-stats", middleware.AuthRequired(), middleware.RequireRole("school_admin"), middleware.RequirePermission("perm:list"), func(c *gin.Context) {
+			utils.Success(c, middleware.RedisCacheStats())
+		})
 
 		apiGroup.GET("/college/list", controllers.GetCollegeList)
 		apiGroup.GET("/department/list", controllers.GetDepartmentList)

@@ -1,11 +1,16 @@
 package controllers
 
 import (
+	"CompeManage_backend/middleware"
 	"crypto/md5"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"github.com/stretchr/testify/require"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
@@ -201,12 +206,11 @@ func TestBatchDeleteCompetition_Success(t *testing.T) {
 // 非管理角色走缓存：命中后直接返回
 func TestGetCompetitionList_CacheHit(t *testing.T) {
 	rdb := ensureRedisForUserList(t)
-	rdb.FlushDB(t.Context())
 
 	req := CompListReq{Page: 1, PageSize: 10}
 	reqBytes, _ := json.Marshal(req)
 	identity := fmt.Sprintf("%v:%v:%v:%d", interface{}(uint(5)), interface{}("student"), interface{}(nil), uint(0))
-	cacheKey := fmt.Sprintf("cache:comp_list:project_origin_v1::%s:%x", identity, md5.Sum(reqBytes))
+	cacheKey := middleware.VersionedCacheKey(t.Context(), middleware.CompetitionListCache, fmt.Sprintf("project_origin_v1:%s:%x", identity, md5.Sum(reqBytes)))
 	rdb.Set(t.Context(), cacheKey, `{"list":[],"total":0,"page":1,"size":10}`, 0)
 
 	_, w, c := buildGET("/api/comp/list?page=1&page_size=10")
@@ -220,7 +224,7 @@ func TestGetCompetitionList_CacheHit(t *testing.T) {
 
 // 管理角色不走缓存：全部筛选命中查询分支
 func TestGetCompetitionList_AllFilters(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -239,7 +243,7 @@ func TestGetCompetitionList_AllFilters(t *testing.T) {
 
 // status 三分支
 func TestGetCompetitionList_StatusBranches(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -267,9 +271,8 @@ func TestGetCompetitionList_StatusBranches(t *testing.T) {
 
 func TestGetStatisticsDashboard_CacheHit(t *testing.T) {
 	rdb := ensureRedisForUserList(t)
-	rdb.FlushDB(t.Context())
 
-	cacheKey := fmt.Sprintf("cache:stats:dashboard:v6:%s:%d:%s:%d:m%d", "", uint(5), "school_admin", uint(0), 6)
+	cacheKey := middleware.VersionedCacheKey(t.Context(), middleware.DashboardCache, "v6:5:school_admin:0:m6")
 	rdb.Set(t.Context(), cacheKey, `{"total_competitions":7}`, 0)
 
 	_, w, c := buildGET("/api/statistics/dashboard")
@@ -282,3 +285,59 @@ func TestGetStatisticsDashboard_CacheHit(t *testing.T) {
 }
 
 var _ = gin.H{}
+
+func TestSubmitDeclarationInvalidatesDashboard(t *testing.T) {
+	ctx := t.Context()
+	rdb := ensureRedisForUserList(t)
+	const suffix = "v6:1:school_admin:0:m6"
+	oldKey := middleware.VersionedCacheKey(ctx, middleware.DashboardCache, suffix)
+	require.NoError(t, rdb.Set(ctx, oldKey, "{}", time.Minute).Err())
+	mock := setupUserManageDBMock(t)
+	mock.ExpectQuery("SELECT .* FROM .comp_declarations.*").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "declare_status"}).AddRow(2, 0))
+	mock.ExpectBegin()
+	mock.ExpectExec("UPDATE .comp_declarations.*declare_status.*").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
+
+	router := gin.New()
+	router.Use(func(c *gin.Context) { c.Set("user_id", uint(1)); c.Set("role_code", "school_admin") })
+	router.PUT("/declare/:id", SubmitDeclare)
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/declare/2", nil))
+	require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	require.NoError(t, mock.ExpectationsWereMet())
+	newKey, value := middleware.ReadVersionedCache(ctx, middleware.DashboardCache, suffix)
+	require.NotEmpty(t, newKey)
+	require.NotEqual(t, oldKey, newKey)
+	require.Empty(t, value)
+}
+
+func TestDashboardDoesNotCacheFailedMetrics(t *testing.T) {
+	ensureRedisForUserList(t)
+	mock := setupUnorderedDBMock(t)
+	mock.MatchExpectationsInOrder(true)
+	count := func(table string) {
+		mock.ExpectQuery("SELECT count.* FROM ." + table + ".").
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
+	}
+	count("comp_directories")
+	for range 3 {
+		count("registers")
+	}
+	mock.ExpectQuery("SELECT count.* FROM .comp_declarations.*declare_status").
+		WillReturnError(errors.New("temporary database error"))
+	count("comp_declarations")
+	for range 3 {
+		count("awards")
+	}
+	count("summaries")
+
+	_, w, c := buildGET("/api/statistics/dashboard")
+	c.Set("user_id", uint(1))
+	c.Set("role_code", "school_admin")
+	GetStatisticsDashboard(c)
+	require.Equal(t, http.StatusInternalServerError, w.Code)
+	_, value := middleware.ReadVersionedCache(t.Context(), middleware.DashboardCache, "v6:1:school_admin:0:m6")
+	require.Empty(t, value)
+	require.NoError(t, mock.ExpectationsWereMet())
+}

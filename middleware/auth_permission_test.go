@@ -44,7 +44,7 @@ func TestRequireAnyPermission_InvalidRoleInfo(t *testing.T) {
 }
 
 func TestRequireAnyPermission_DBError(t *testing.T) {
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 	withRedisClient(t, nil)
 
@@ -58,7 +58,7 @@ func TestRequireAnyPermission_DBError(t *testing.T) {
 }
 
 func TestRequireAnyPermission_NoMatchDenied(t *testing.T) {
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 	withRedisClient(t, nil)
 
@@ -74,7 +74,7 @@ func TestRequireAnyPermission_NoMatchDenied(t *testing.T) {
 }
 
 func TestRequireAnyPermission_DBGrant(t *testing.T) {
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 	withRedisClient(t, nil)
 
@@ -96,7 +96,7 @@ func TestRequireAnyPermission_DBGrant(t *testing.T) {
 func TestRequireAnyPermission_RedisCacheHit(t *testing.T) {
 	rdb := localRedis(t)
 	withRedisClient(t, rdb)
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 	// 无 DB 期望——命中缓存则不触发查询
 
@@ -114,7 +114,7 @@ func TestRequireAnyPermission_RedisCacheHit(t *testing.T) {
 func TestRequireAnyPermission_RedisCacheCorruptFallbackDB(t *testing.T) {
 	rdb := localRedis(t)
 	withRedisClient(t, rdb)
-	mock := setupPermTaskDBMock(t)
+	mock := setupAuthMiddlewareDBMock(t)
 	defer mock.ExpectationsWereMet()
 
 	rdb.Set(t.Context(), "perm:v2:role:2:version:3", `not-json`, 0)
@@ -128,4 +128,3 @@ func TestRequireAnyPermission_RedisCacheCorruptFallbackDB(t *testing.T) {
 	assert.Equal(t, 200, w.Code)
 	assert.False(t, c.IsAborted())
 }
-

@@ -15,7 +15,7 @@ func TestEnsureCoreRolesMySQL_BackfillsMissingRoles(t *testing.T) {
 	// 模拟历史库：只有 student，缺 teacher/school_admin 等
 	assert.NoError(t, db.Create(&models.Role{RoleName: "学生", RoleCode: "student", Description: "参与竞赛"}).Error)
 
-	ensureCoreRoles()
+	(&permissionSeed{db: DB}).ensureCoreRoles()
 
 	var teacher models.Role
 	assert.NoError(t, db.Where("role_code = ?", "teacher").First(&teacher).Error, "teacher 角色必须被补齐")
@@ -25,7 +25,7 @@ func TestEnsureCoreRolesMySQL_BackfillsMissingRoles(t *testing.T) {
 	assert.EqualValues(t, 7, count)
 
 	// 幂等：再跑一次不重复建
-	ensureCoreRoles()
+	(&permissionSeed{db: DB}).ensureCoreRoles()
 	db.Model(&models.Role{}).Count(&count)
 	assert.EqualValues(t, 7, count)
 }

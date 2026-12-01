@@ -29,11 +29,11 @@ func TestGetStaffAccessToken_SuccessAndError(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	tok, err := getStaffAccessToken()
+	tok, err := getDataHallToken(staffTokenCacheKey, "")
 	assert.NoError(t, err)
 	assert.Equal(t, "tok123", tok)
 
-	_, err = getStaffAccessToken()
+	_, err = getDataHallToken(staffTokenCacheKey, "")
 	assert.NoError(t, err) // 命中缓存或再次成功均不报错
 }
 
@@ -44,7 +44,7 @@ func TestGetStaffAccessToken_BadJSON(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	_, err := getStaffAccessToken()
+	_, err := getDataHallToken(staffTokenCacheKey, "")
 	assert.ErrorContains(t, err, "token")
 }
 
@@ -126,7 +126,7 @@ func TestGetPostgradAccessToken_Success(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	tok, err := getPostgradAccessToken()
+	tok, err := getDataHallToken(postgradTokenCacheKey, "")
 	assert.NoError(t, err)
 	assert.Equal(t, "tok123", tok)
 }
@@ -138,7 +138,7 @@ func TestGetPostgradAccessToken_WrongCode(t *testing.T) {
 	defer server.Close()
 	withDataHall(t, server.URL)
 
-	_, err := getPostgradAccessToken()
+	_, err := getDataHallToken(postgradTokenCacheKey, "")
 	assert.ErrorContains(t, err, "code=40001")
 }
 

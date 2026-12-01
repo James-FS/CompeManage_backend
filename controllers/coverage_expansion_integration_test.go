@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -34,7 +35,7 @@ func TestCoverageExpansionMySQL(t *testing.T) {
 	}
 	// 统计看板依赖 Redis；本机有则接上，无则跳过统计子测
 	redisUp := false
-	if rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"}); rdb.Ping(t.Context()).Err() == nil {
+	if rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}); rdb.Ping(t.Context()).Err() == nil {
 		orig := middleware.RedisClient
 		middleware.RedisClient = rdb
 		t.Cleanup(func() { middleware.RedisClient = orig; _ = rdb.Close() })
@@ -259,7 +260,7 @@ func TestCoverageExpansionMySQL(t *testing.T) {
 		require.NoError(t, db.Create(&models.FileRecord{
 			FileHash: proofHash, OriginalName: proofName,
 			StoragePath: "static/award_proofs/" + proofHash + "_" + proofName,
-			FileSize: 5, FileExt: "png", BizType: "award_proof", UploaderID: st3.ID,
+			FileSize:    5, FileExt: "png", BizType: "award_proof", UploaderID: st3.ID,
 		}).Error)
 		// 物理文件（若下载路径需要）—补录只校验 URL/记录
 
@@ -268,7 +269,7 @@ func TestCoverageExpansionMySQL(t *testing.T) {
 			"comp_id": schoolComp.ID, "team_name": teamName, "award_level": "省级一等奖",
 			"award_name": "一等奖", "award_date": "2026-05-01", "proof_url": proofURL,
 			"participation_type": "team", "award_category": "省级",
-			"advisors":  []map[string]string{{"username": "XT001", "name": "扩测教师", "college": ca.Name}},
+			"advisors": []map[string]string{{"username": "XT001", "name": "扩测教师", "college": ca.Name}},
 			"members": []map[string]interface{}{
 				{"name": "扩测队长", "student_id": "X003", "phone": "13900000001", "college": ca.Name, "is_leader": true},
 				{"name": "扩测队员", "student_id": "X004", "phone": "13900000002", "college": ca.Name, "is_leader": false},
@@ -355,8 +356,8 @@ func TestCoverageExpansionMySQL(t *testing.T) {
 		w := invoke("POST", "/api/reg/config", "school_admin", nil, schoolAdmin.ID, map[string]interface{}{
 			"comp_id": schoolComp.ID, "require_attachment": false, "need_advisor": false,
 			"max_team_member": 5, "min_team_member": 1, "participant_type": 2,
-			"reg_start_time": time.Now().Add(-time.Hour).Format(time.RFC3339),
-			"reg_end_time":   time.Now().Add(time.Hour).Format(time.RFC3339),
+			"reg_start_time":    time.Now().Add(-time.Hour).Format(time.RFC3339),
+			"reg_end_time":      time.Now().Add(time.Hour).Format(time.RFC3339),
 			"grade_requirement": []string{},
 		}, SaveRegConfig)
 		t.Logf("SaveRegConfig=%d %s", w.Code, w.Body.String())

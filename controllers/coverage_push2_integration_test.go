@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
 	"github.com/stretchr/testify/require"
@@ -26,7 +27,7 @@ func TestCoveragePushMySQL(t *testing.T) {
 	db := newAwardMySQLTestDB(t)
 	require.NoError(t, db.AutoMigrate(&models.Role{}, &models.UserRole{}, &models.Permission{}, &models.RolePermission{}, &models.CompDeclaration{}, &models.Summary{}, &models.Notice{}))
 	// 通知缓存清理依赖 Redis；本机有则接上
-	if rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"}); rdb.Ping(t.Context()).Err() == nil {
+	if rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()}); rdb.Ping(t.Context()).Err() == nil {
 		orig := middleware.RedisClient
 		middleware.RedisClient = rdb
 		t.Cleanup(func() { middleware.RedisClient = orig; _ = rdb.Close() })
@@ -268,7 +269,7 @@ func TestCoveragePushMySQL(t *testing.T) {
 		require.NoError(t, db.Create(&models.FileRecord{
 			FileHash: proofHash, OriginalName: proofName,
 			StoragePath: "static/award_proofs/" + proofHash + "_" + proofName,
-			FileSize: 1, FileExt: "png", BizType: "award_proof", UploaderID: students[2].ID,
+			FileSize:    1, FileExt: "png", BizType: "award_proof", UploaderID: students[2].ID,
 		}).Error)
 		base := func() map[string]interface{} {
 			return map[string]interface{}{
@@ -373,15 +374,15 @@ func TestCoveragePushMySQL(t *testing.T) {
 		w := invoke("POST", "/api/reg/config", "school_admin", nil, schoolAdmin.ID, map[string]interface{}{
 			"comp_id": schoolComp.ID, "participant_type": 1,
 			"min_team_member": 1, "max_team_member": 5,
-			"reg_start_time":  now.Add(-2 * time.Hour).Format(time.RFC3339),
-			"reg_end_time":    now.Add(2 * time.Hour).Format(time.RFC3339),
+			"reg_start_time":    now.Add(-2 * time.Hour).Format(time.RFC3339),
+			"reg_end_time":      now.Add(2 * time.Hour).Format(time.RFC3339),
 			"submit_start_time": now.Add(-time.Hour).Format(time.RFC3339),
 			"submit_end_time":   now.Add(time.Hour).Format(time.RFC3339),
 			"grade_requirement": []int{2022, 2023, 2024},
 			"award_hierarchy":   []string{"一等奖", "二等奖"},
 			"need_advisor":      1, "need_attachment": 0,
-			"need_reg_audit":    1,
-			"track":             []interface{}{},
+			"need_reg_audit": 1,
+			"track":          []interface{}{},
 		}, SaveRegConfig)
 		require.Equal(t, 200, w.Code, w.Body.String())
 
@@ -434,7 +435,7 @@ func TestCoveragePushMySQL(t *testing.T) {
 		require.NoError(t, db.Create(&models.FileRecord{
 			FileHash: hash, OriginalName: name,
 			StoragePath: "static/notices/" + hash + "_" + name,
-			FileSize: 1, FileExt: "txt", BizType: "notice", UploaderID: schoolAdmin.ID,
+			FileSize:    1, FileExt: "txt", BizType: "notice", UploaderID: schoolAdmin.ID,
 		}).Error)
 		w := httptest.NewRecorder()
 		c, _ := gin.CreateTestContext(w)

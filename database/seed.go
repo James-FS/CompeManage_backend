@@ -8,72 +8,86 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-func grantRolePermissionsByCode(roleCode string, permCodes []string) {
-	if len(permCodes) == 0 {
-		return
-	}
-
-	var role models.Role
-	if err := DB.Where("role_code = ?", roleCode).First(&role).Error; err != nil {
-		log.Printf("未找到角色 %s，跳过权限补齐: %v", roleCode, err)
-		return
-	}
-
-	var perms []*models.Permission
-	if err := DB.Where("code IN ?", permCodes).Find(&perms).Error; err != nil {
-		log.Printf("查询权限失败(%s): %v", roleCode, err)
-		return
-	}
-
-	if len(perms) == 0 {
-		log.Printf("未找到可补齐权限(%s): %v", roleCode, permCodes)
-		return
-	}
-
-	if err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Model(&role).UpdateColumn("permission_version", gorm.Expr("permission_version + 1")).Error; err != nil {
-			return err
-		}
-		return tx.Model(&role).Association("Permissions").Append(perms)
-	}); err != nil {
-		log.Printf("补齐权限失败(%s): %v", roleCode, err)
-		return
-	}
-
-	log.Printf("已补齐角色 %s 的权限", roleCode)
+type permissionSeed struct {
+	db                    *gorm.DB
+	existingRoleIDs       map[uint]bool
+	existingPermissionIDs map[uint]bool
+	err                   error
 }
 
-func ensureNoticeManagePermissions() {
+func (seed *permissionSeed) grantRolePermissionsByCode(roleCode string, permCodes []string) {
+	if seed.err != nil || len(permCodes) == 0 {
+		return
+	}
+	seed.err = seed.db.Transaction(func(tx *gorm.DB) error {
+		var role models.Role
+		result := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("role_code = ?", roleCode).Limit(1).Find(&role)
+		if result.Error != nil || result.RowsAffected == 0 {
+			return result.Error
+		}
+
+		var permissions []models.Permission
+		if err := tx.Where("code IN ?", permCodes).Find(&permissions).Error; err != nil {
+			return err
+		}
+		var currentIDs []uint
+		if err := tx.Model(&models.RolePermission{}).Where("role_id = ?", role.ID).Pluck("permission_id", &currentIDs).Error; err != nil {
+			return err
+		}
+		current := make(map[uint]bool, len(currentIDs))
+		for _, id := range currentIDs {
+			current[id] = true
+		}
+		var added []models.RolePermission
+		for _, permission := range permissions {
+			// Preserve stored grants and revocations for pairs that existed before this startup.
+			if current[permission.ID] || seed.existingRoleIDs[role.ID] && seed.existingPermissionIDs[permission.ID] {
+				continue
+			}
+			added = append(added, models.RolePermission{RoleID: role.ID, PermissionID: permission.ID})
+		}
+		if len(added) == 0 {
+			return nil
+		}
+		if err := tx.Create(&added).Error; err != nil {
+			return err
+		}
+		return tx.Model(&role).UpdateColumn("permission_version", gorm.Expr("permission_version + 1")).Error
+	})
+}
+
+func (seed *permissionSeed) ensureNoticeManagePermissions() {
 	// P0-2/A-1：对存量库生效——先确保权限行存在（InitData 在已有数据时只走 ensure* 路径，
 	// 不会执行权限定义列表），再授予三个角色。
 	var noticeDir models.Permission
-	if err := DB.Where("code = ?", "notice").First(&noticeDir).Error; err == nil {
+	if err := seed.db.Where("code = ?", "notice").First(&noticeDir).Error; err == nil {
 		var existed models.Permission
-		if DB.Where("code = ?", "notice:update").First(&existed).Error != nil {
-			if err := DB.Create(&models.Permission{
+		if seed.db.Where("code = ?", "notice:update").First(&existed).Error != nil {
+			if err := seed.db.Create(&models.Permission{
 				Name: "编辑通知", Code: "notice:update", Type: 3,
 				ParentID: noticeDir.ID, Description: "编辑通知",
 			}).Error; err != nil {
+				seed.err = err
 				log.Printf("补齐权限失败(notice:update): %v", err)
 			}
 		}
 	}
 	noticeManagePerms := []string{"notice:create", "notice:publish", "notice:delete", "notice:update"}
-	grantRolePermissionsByCode("competition_manager", noticeManagePerms)
-	grantRolePermissionsByCode("college_admin", noticeManagePerms)
-	grantRolePermissionsByCode("school_admin", noticeManagePerms)
+	seed.grantRolePermissionsByCode("competition_manager", noticeManagePerms)
+	seed.grantRolePermissionsByCode("college_admin", noticeManagePerms)
+	seed.grantRolePermissionsByCode("school_admin", noticeManagePerms)
 }
 
-func ensureCompetitionCorePermissions() {
+func (seed *permissionSeed) ensureCompetitionCorePermissions() {
 	var compParent models.Permission
-	if err := DB.Where("code = ?", "comp").First(&compParent).Error; err != nil {
+	if err := seed.db.Where("code = ?", "comp").First(&compParent).Error; err != nil {
 		log.Printf("未找到权限目录 comp，跳过竞赛核心权限补齐: %v", err)
 		return
 	}
 
 	ensurePerm := func(code, name, desc string) {
 		var existed models.Permission
-		if err := DB.Where("code = ?", code).First(&existed).Error; err == nil {
+		if err := seed.db.Where("code = ?", code).First(&existed).Error; err == nil {
 			return
 		}
 
@@ -84,7 +98,8 @@ func ensureCompetitionCorePermissions() {
 			ParentID:    compParent.ID,
 			Description: desc,
 		}
-		if err := DB.Create(&perm).Error; err != nil {
+		if err := seed.db.Create(&perm).Error; err != nil {
+			seed.err = err
 			log.Printf("补齐权限失败(%s): %v", code, err)
 		}
 	}
@@ -92,21 +107,21 @@ func ensureCompetitionCorePermissions() {
 	ensurePerm("comp:detail", "查看竞赛详情", "查看竞赛详情")
 	ensurePerm("comp:update", "编辑竞赛", "更新竞赛信息")
 
-	grantRolePermissionsByCode("school_admin", []string{"comp:detail", "comp:update"})
-	grantRolePermissionsByCode("college_admin", []string{"comp:detail"})
-	grantRolePermissionsByCode("competition_manager", []string{"comp:detail", "comp:update"})
+	seed.grantRolePermissionsByCode("school_admin", []string{"comp:detail", "comp:update"})
+	seed.grantRolePermissionsByCode("college_admin", []string{"comp:detail"})
+	seed.grantRolePermissionsByCode("competition_manager", []string{"comp:detail", "comp:update"})
 }
 
-func ensureAwardStudentPermissions() {
+func (seed *permissionSeed) ensureAwardStudentPermissions() {
 	var awardParent models.Permission
-	if err := DB.Where("code = ?", "award").First(&awardParent).Error; err != nil {
+	if err := seed.db.Where("code = ?", "award").First(&awardParent).Error; err != nil {
 		log.Printf("未找到权限目录 award，跳过学生获奖权限补齐: %v", err)
 		return
 	}
 
 	ensurePerm := func(code, name, desc string) {
 		var existed models.Permission
-		if err := DB.Where("code = ?", code).First(&existed).Error; err == nil {
+		if err := seed.db.Where("code = ?", code).First(&existed).Error; err == nil {
 			return
 		}
 
@@ -117,7 +132,8 @@ func ensureAwardStudentPermissions() {
 			ParentID:    awardParent.ID,
 			Description: desc,
 		}
-		if err := DB.Create(&perm).Error; err != nil {
+		if err := seed.db.Create(&perm).Error; err != nil {
+			seed.err = err
 			log.Printf("补齐权限失败(%s): %v", code, err)
 		}
 	}
@@ -134,39 +150,39 @@ func ensureAwardStudentPermissions() {
 	ensurePerm("award:advisor:update", "修改指导获奖", "修改本人指导的待审核或退回填报")
 	// 2026-12-01 修改：院级管理员也是老师（会指导学生比赛），可看指导获奖。
 	for _, role := range []string{"teacher", "competition_manager", "college_admin"} {
-		grantRolePermissionsByCode(role, []string{"award:advisor:list", "award:advisor:update"})
+		seed.grantRolePermissionsByCode(role, []string{"award:advisor:list", "award:advisor:update"})
 	}
 
-	grantRolePermissionsByCode("student", []string{"award:student:my-list", "award:student:supplement"})
-	grantRolePermissionsByCode("school_admin", []string{"award:audit"})
-	grantRolePermissionsByCode("college_admin", []string{"award:list", "award:comp:list", "award:audit", "award:import"})
-	grantRolePermissionsByCode("competition_manager", []string{"award:list", "award:comp:list", "award:audit", "award:import"})
+	seed.grantRolePermissionsByCode("student", []string{"award:student:my-list", "award:student:supplement"})
+	seed.grantRolePermissionsByCode("school_admin", []string{"award:audit"})
+	seed.grantRolePermissionsByCode("college_admin", []string{"award:list", "award:comp:list", "award:audit", "award:import"})
+	seed.grantRolePermissionsByCode("competition_manager", []string{"award:list", "award:comp:list", "award:audit", "award:import"})
 }
 
 // ensureStudentBrowsePermissions P0-3：对学生角色补齐浏览类只读权限——
 // 首页统计/赛事目录/赛事报名调用 GET /api/comp/list 需要 comp:list，
 // 报名详情页读取报名配置需要 reg:config:view。学生种子列表此前遗漏，
 // 存量库也不会自动追加新权限，导致学生登录首页即触发 403“没有权限访问该资源”。
-func ensureStudentBrowsePermissions() {
+func (seed *permissionSeed) ensureStudentBrowsePermissions() {
 	var compParent models.Permission
-	if err := DB.Where("code = ?", "comp").First(&compParent).Error; err != nil {
+	if err := seed.db.Where("code = ?", "comp").First(&compParent).Error; err != nil {
 		log.Printf("未找到权限目录 comp，跳过学生浏览权限补齐: %v", err)
 		return
 	}
 
-	grantRolePermissionsByCode("student", []string{"comp:list", "reg:config:view"})
+	seed.grantRolePermissionsByCode("student", []string{"comp:list", "reg:config:view"})
 }
 
-func ensureDeclarePermissions() {
+func (seed *permissionSeed) ensureDeclarePermissions() {
 	var declareParent models.Permission
-	if err := DB.Where("code = ?", "declare").First(&declareParent).Error; err != nil {
+	if err := seed.db.Where("code = ?", "declare").First(&declareParent).Error; err != nil {
 		log.Printf("未找到权限目录 declare，跳过申报权限补齐: %v", err)
 		return
 	}
 
 	ensurePerm := func(code, name, desc string) {
 		var existed models.Permission
-		if err := DB.Where("code = ?", code).First(&existed).Error; err == nil {
+		if err := seed.db.Where("code = ?", code).First(&existed).Error; err == nil {
 			return
 		}
 
@@ -177,7 +193,8 @@ func ensureDeclarePermissions() {
 			ParentID:    declareParent.ID,
 			Description: desc,
 		}
-		if err := DB.Create(&perm).Error; err != nil {
+		if err := seed.db.Create(&perm).Error; err != nil {
+			seed.err = err
 			log.Printf("补齐权限失败(%s): %v", code, err)
 		}
 	}
@@ -196,17 +213,17 @@ func ensureDeclarePermissions() {
 	ensurePerm("declare:pending-list", "查看待审核申报", "查看待审核申报列表")
 	ensurePerm("declare:all-declares", "查看所有申报", "查看所有申报信息")
 
-	grantRolePermissionsByCode("school_admin", []string{
+	seed.grantRolePermissionsByCode("school_admin", []string{
 		"declare:create", "declare:get", "declare:update", "declare:submit",
 		"declare:list", "declare:delete", "declare:pending-list", "declare:all-declares",
 		"declare:audited-list", "declare:revoke",
 	})
-	grantRolePermissionsByCode("college_admin", []string{
+	seed.grantRolePermissionsByCode("college_admin", []string{
 		"declare:create", "declare:get", "declare:update", "declare:submit",
 		"declare:list", "declare:delete", "declare:pending-list", "declare:all-declares",
 		"declare:audited-list", "declare:revoke",
 	})
-	grantRolePermissionsByCode("competition_manager", []string{
+	seed.grantRolePermissionsByCode("competition_manager", []string{
 		"declare:get", "declare:list", "declare:pending-list",
 		"declare:audited-list", "declare:all-declares",
 	})
@@ -215,29 +232,30 @@ func ensureDeclarePermissions() {
 // ensureUserPickerPermissions 补齐"选取用户"入口权限（存量库与全新库同口径）：
 // reg:user:list 用于报名选队员与指导教师候选弹窗（/api/reg/user/list）。
 // 全量初始化只授予了学生角色，管理员侧团队编辑选择指导教师会 403，此处幂等补齐。
-func ensureUserPickerPermissions() {
+func (seed *permissionSeed) ensureUserPickerPermissions() {
 	// 存量库可能连权限行都没有（reg:user:list 后期才加入全量种子），先按目录补齐行
 	var regSubmitDir models.Permission
-	if err := DB.Where("code = ?", "reg:submit").First(&regSubmitDir).Error; err == nil {
+	if err := seed.db.Where("code = ?", "reg:submit").First(&regSubmitDir).Error; err == nil {
 		var existed models.Permission
-		if DB.Where("code = ?", "reg:user:list").First(&existed).Error != nil {
-			if err := DB.Create(&models.Permission{
+		if seed.db.Where("code = ?", "reg:user:list").First(&existed).Error != nil {
+			if err := seed.db.Create(&models.Permission{
 				Name: "查看学生列表", Code: "reg:user:list", Type: 3,
 				ParentID: regSubmitDir.ID, Description: "选取学生填入报名信息",
 			}).Error; err != nil {
+				seed.err = err
 				log.Printf("补齐权限失败(reg:user:list): %v", err)
 			}
 		}
 	}
-	grantRolePermissionsByCode("school_admin", []string{"reg:user:list"})
-	grantRolePermissionsByCode("college_admin", []string{"reg:user:list"})
-	grantRolePermissionsByCode("competition_manager", []string{"reg:user:list"})
-	grantRolePermissionsByCode("student", []string{"reg:user:list"})
+	seed.grantRolePermissionsByCode("school_admin", []string{"reg:user:list"})
+	seed.grantRolePermissionsByCode("college_admin", []string{"reg:user:list"})
+	seed.grantRolePermissionsByCode("competition_manager", []string{"reg:user:list"})
+	seed.grantRolePermissionsByCode("student", []string{"reg:user:list"})
 }
 
-func ensureReviewPermissions() {
+func (seed *permissionSeed) ensureReviewPermissions() {
 	var reviewParent models.Permission
-	if err := DB.Where("code = ?", "review").First(&reviewParent).Error; err != nil {
+	if err := seed.db.Where("code = ?", "review").First(&reviewParent).Error; err != nil {
 		// 创建 review 目录权限
 		reviewParent = models.Permission{
 			Name:        "专家评审",
@@ -246,7 +264,7 @@ func ensureReviewPermissions() {
 			ParentID:    0,
 			Description: "专家评审相关功能",
 		}
-		if err := DB.Create(&reviewParent).Error; err != nil {
+		if err := seed.db.Create(&reviewParent).Error; err != nil {
 			log.Printf("创建 review 权限目录失败: %v", err)
 			return
 		}
@@ -255,7 +273,7 @@ func ensureReviewPermissions() {
 
 	ensurePerm := func(code, name, desc string) {
 		var existed models.Permission
-		if err := DB.Where("code = ?", code).First(&existed).Error; err == nil {
+		if err := seed.db.Where("code = ?", code).First(&existed).Error; err == nil {
 			return
 		}
 
@@ -266,7 +284,8 @@ func ensureReviewPermissions() {
 			ParentID:    reviewParent.ID,
 			Description: desc,
 		}
-		if err := DB.Create(&perm).Error; err != nil {
+		if err := seed.db.Create(&perm).Error; err != nil {
+			seed.err = err
 			log.Printf("补齐权限失败(%s): %v", code, err)
 		}
 	}
@@ -290,31 +309,31 @@ func ensureReviewPermissions() {
 	ensurePerm("review:my:update", "修改评审", "修改已提交的评审结果")
 
 	// 为已有角色补齐评审权限
-	grantRolePermissionsByCode("school_admin", []string{
+	seed.grantRolePermissionsByCode("school_admin", []string{
 		"review:comp:list", "review:expert:list", "review:task:list", "review:task:assign",
 		"review:task:init", "review:task:delete", "review:progress", "review:result:list",
 		"review:result:confirm", "review:my:list", "review:my:works", "review:my:work:detail",
 		"review:my:submit", "review:my:update",
 	})
-	grantRolePermissionsByCode("college_admin", []string{
+	seed.grantRolePermissionsByCode("college_admin", []string{
 		"review:comp:list", "review:expert:list", "review:task:list", "review:task:assign",
 		"review:task:init", "review:task:delete", "review:progress", "review:result:list",
 		"review:result:confirm",
 	})
-	grantRolePermissionsByCode("competition_manager", []string{
+	seed.grantRolePermissionsByCode("competition_manager", []string{
 		"review:comp:list", "review:expert:list", "review:task:list", "review:task:assign",
 		"review:task:init", "review:task:delete", "review:progress", "review:result:list",
 		"review:result:confirm",
 	})
-	grantRolePermissionsByCode("expert", []string{
+	seed.grantRolePermissionsByCode("expert", []string{
 		"review:my:list", "review:my:works", "review:my:work:detail", "review:my:submit",
 		"review:my:update",
 	})
 }
 
-func ensureUserManagePermissions() {
+func (seed *permissionSeed) ensureUserManagePermissions() {
 	var permParent models.Permission
-	if err := DB.Where("code = ?", "perm").First(&permParent).Error; err != nil {
+	if err := seed.db.Where("code = ?", "perm").First(&permParent).Error; err != nil {
 		log.Printf("未找到权限目录 perm，跳过用户管理权限补齐: %v", err)
 		return
 	}
@@ -325,19 +344,19 @@ func ensureUserManagePermissions() {
 	}
 	for _, definition := range definitions {
 		var existing models.Permission
-		if err := DB.Where("code = ?", definition.Code).First(&existing).Error; err == nil {
+		if err := seed.db.Where("code = ?", definition.Code).First(&existing).Error; err == nil {
 			continue
 		}
-		if err := DB.Create(&definition).Error; err != nil {
+		if err := seed.db.Create(&definition).Error; err != nil {
 			log.Printf("补齐用户管理权限失败(%s): %v", definition.Code, err)
 		}
 	}
-	grantRolePermissionsByCode("school_admin", []string{"user:list", "user:assign_role"})
+	seed.grantRolePermissionsByCode("school_admin", []string{"user:list", "user:assign_role"})
 }
 
 // ensureCoreRoles 对存量库补齐缺失的系统角色。
 // 历史库可能缺少 teacher 等后加角色，导致用户角色迁移无法解析默认角色。
-func ensureCoreRoles() {
+func (seed *permissionSeed) ensureCoreRoles() {
 	roles := []models.Role{
 		{RoleName: "校级管理员", RoleCode: "school_admin", Description: "校级系统管理员，拥有所有权限"},
 		{RoleName: "院级管理员", RoleCode: "college_admin", Description: "学院管理员，负责用户和审核"},
@@ -349,7 +368,7 @@ func ensureCoreRoles() {
 	}
 	for _, role := range roles {
 		var count int64
-		if err := DB.Model(&models.Role{}).Where("role_code = ?", role.RoleCode).Count(&count).Error; err != nil {
+		if err := seed.db.Model(&models.Role{}).Where("role_code = ?", role.RoleCode).Count(&count).Error; err != nil {
 			log.Printf("检查角色 %s 失败: %v", role.RoleCode, err)
 			continue
 		}
@@ -357,7 +376,7 @@ func ensureCoreRoles() {
 			continue
 		}
 		created := role
-		if err := DB.Create(&created).Error; err != nil {
+		if err := seed.db.Create(&created).Error; err != nil {
 			log.Printf("补齐角色 %s 失败: %v", role.RoleCode, err)
 			continue
 		}
@@ -365,7 +384,7 @@ func ensureCoreRoles() {
 	}
 
 	// teacher 角色历史上没有 ensure* 覆盖授权，补齐其权限（幂等）
-	grantRolePermissionsByCode("teacher", []string{
+	seed.grantRolePermissionsByCode("teacher", []string{
 		"competition", "registration", "notice",
 		"comp", "declare", "reg:submit",
 		"comp:list", "comp:detail", "comp:years:list", "manager:list",
@@ -378,16 +397,16 @@ func ensureCoreRoles() {
 // ensureSummaryPermissions 对存量库补齐赛事总结权限。
 // 总结模块是后加功能：历史库既缺 summary 权限目录也缺 summary:* 权限，
 // 导致所有人访问 /api/summary/* 都会 403（权限不足）。
-func ensureSummaryPermissions() {
+func (seed *permissionSeed) ensureSummaryPermissions() {
 	var competitionDir models.Permission
-	if err := DB.Where("code = ?", "competition").First(&competitionDir).Error; err != nil {
+	if err := seed.db.Where("code = ?", "competition").First(&competitionDir).Error; err != nil {
 		log.Printf("未找到权限目录 competition，跳过总结权限补齐: %v", err)
 		return
 	}
 	var summaryDir models.Permission
-	if err := DB.Where("code = ?", "summary").First(&summaryDir).Error; err != nil {
+	if err := seed.db.Where("code = ?", "summary").First(&summaryDir).Error; err != nil {
 		summaryDir = models.Permission{Name: "赛事总结", Code: "summary", Type: 1, ParentID: competitionDir.ID, Description: "赛事总结填写与归档"}
-		if err := DB.Create(&summaryDir).Error; err != nil {
+		if err := seed.db.Create(&summaryDir).Error; err != nil {
 			log.Printf("补齐权限目录 summary 失败: %v", err)
 			return
 		}
@@ -399,22 +418,28 @@ func ensureSummaryPermissions() {
 		{"summary:edit", "编辑赛事总结"},
 	} {
 		var existed models.Permission
-		if DB.Where("code = ?", def.code).First(&existed).Error != nil {
-			if err := DB.Create(&models.Permission{
+		if seed.db.Where("code = ?", def.code).First(&existed).Error != nil {
+			if err := seed.db.Create(&models.Permission{
 				Name: def.name, Code: def.code, Type: 3,
 				ParentID: summaryDir.ID, Description: def.name,
 			}).Error; err != nil {
+				seed.err = err
 				log.Printf("补齐权限失败(%s): %v", def.code, err)
 			}
 		}
 	}
-	grantRolePermissionsByCode("school_admin", []string{"summary:list", "summary:detail", "summary:edit"})
-	grantRolePermissionsByCode("college_admin", []string{"summary:list", "summary:detail"})
-	grantRolePermissionsByCode("competition_manager", []string{"summary:list", "summary:detail", "summary:edit"})
+	seed.grantRolePermissionsByCode("school_admin", []string{"summary:list", "summary:detail", "summary:edit"})
+	seed.grantRolePermissionsByCode("college_admin", []string{"summary:list", "summary:detail"})
+	seed.grantRolePermissionsByCode("competition_manager", []string{"summary:list", "summary:detail", "summary:edit"})
 }
 
 // InitData 初始化角色、权限和学院。
 func InitData() {
+	defer func() {
+		if err := applyCollegeAdvisorDefaults(DB); err != nil {
+			log.Printf("应用院级管理员指导获奖权限迁移失败: %v", err)
+		}
+	}()
 	// 权限数据是种子初始化的标记，空用户表在重启时也可能合法。
 	var permissionCount int64
 	if err := DB.Unscoped().Model(&models.Permission{}).Count(&permissionCount).Error; err != nil {
@@ -423,17 +448,37 @@ func InitData() {
 	}
 	if permissionCount > 0 {
 		log.Println("基础权限数据已存在，检查缺失的角色和权限")
-		ensureCoreRoles()
-		ensureSummaryPermissions()
-		ensureNoticeManagePermissions()
-		ensureCompetitionCorePermissions()
-		ensureCollegeManagerPermissions()
-		ensureAwardStudentPermissions()
-		ensureStudentBrowsePermissions()
-		ensureDeclarePermissions()
-		ensureUserPickerPermissions()
-		ensureReviewPermissions()
-		ensureUserManagePermissions()
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			seed := permissionSeed{db: tx, existingRoleIDs: map[uint]bool{}, existingPermissionIDs: map[uint]bool{}}
+			var roles, permissions []uint
+			if err := tx.Model(&models.Role{}).Pluck("id", &roles).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&models.Permission{}).Pluck("id", &permissions).Error; err != nil {
+				return err
+			}
+			for _, id := range roles {
+				seed.existingRoleIDs[id] = true
+			}
+			for _, id := range permissions {
+				seed.existingPermissionIDs[id] = true
+			}
+			seed.ensureCoreRoles()
+			seed.ensureSummaryPermissions()
+			seed.ensureNoticeManagePermissions()
+			seed.ensureCompetitionCorePermissions()
+			seed.ensureCollegeManagerPermissions()
+			seed.ensureAwardStudentPermissions()
+			seed.ensureStudentBrowsePermissions()
+			seed.ensureDeclarePermissions()
+			seed.ensureUserPickerPermissions()
+			seed.ensureReviewPermissions()
+			seed.ensureUserManagePermissions()
+			return seed.err
+		})
+		if err != nil {
+			log.Printf("更新基础角色和权限失败: %v", err)
+		}
 		return
 	}
 
@@ -716,13 +761,17 @@ func InitData() {
 	}).Find(&expertPerms)
 	DB.Model(&expertRole).Association("Permissions").Append(&expertPerms)
 
-	ensureNoticeManagePermissions()
-	ensureCompetitionCorePermissions()
-	ensureCollegeManagerPermissions()
-	ensureAwardStudentPermissions()
-	ensureStudentBrowsePermissions()
-	ensureUserManagePermissions()
-	ensureUserPickerPermissions()
+	seed := permissionSeed{db: DB}
+	seed.ensureNoticeManagePermissions()
+	seed.ensureCompetitionCorePermissions()
+	seed.ensureCollegeManagerPermissions()
+	seed.ensureAwardStudentPermissions()
+	seed.ensureStudentBrowsePermissions()
+	seed.ensureUserManagePermissions()
+	seed.ensureUserPickerPermissions()
+	if seed.err != nil {
+		log.Printf("初始化默认角色权限失败: %v", seed.err)
+	}
 
 	// --- G. 访客：无特殊权限 ---
 	// 不分配任何权限

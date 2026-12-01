@@ -9,8 +9,11 @@ import (
 )
 
 // Only new permission rows receive default grants, preserving later manual revocations.
-func ensureCollegeManagerPermissions() {
-	err := DB.Transaction(func(tx *gorm.DB) error {
+func (seed *permissionSeed) ensureCollegeManagerPermissions() {
+	if seed.err != nil {
+		return
+	}
+	err := seed.db.Transaction(func(tx *gorm.DB) error {
 		var role models.Role
 		if err := tx.Where("role_code = ?", "college_admin").First(&role).Error; err != nil {
 			return err
@@ -52,6 +55,7 @@ func ensureCollegeManagerPermissions() {
 		return nil
 	})
 	if err != nil {
+		seed.err = err
 		log.Printf("补齐院管理员本人赛事权限失败: %v", err)
 	}
 }
