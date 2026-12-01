@@ -919,7 +919,9 @@ func countOtherAwardMemberships(tx *gorm.DB, compID, studentID uint, projectName
 		Joins("JOIN awards ON awards.id = award_members.award_id").
 		Where("awards.comp_id = ? AND awards.delete_time IS NULL AND award_members.student_id = ?", compID, studentID)
 	if projectName != "" {
-		query = query.Where("awards.project_name = ?", projectName)
+		// 2026-12-01 修复：项目名比较用 TRIM（去除尾随空格），避免 MySQL 匹配异常。
+		// 尾随空格/大小写差异导致同赛事不同项目被误判为同一项目 → 拦截。
+		query = query.Where("TRIM(awards.project_name) = TRIM(?)", projectName)
 	}
 	if excludeMemberID != 0 {
 		query = query.Where("award_members.id <> ?", excludeMemberID)
