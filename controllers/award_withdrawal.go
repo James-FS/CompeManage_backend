@@ -95,7 +95,7 @@ func WithdrawStudentAward(c *gin.Context) {
 	case err != nil:
 		utils.InternalServerError(c, "撤回获奖申报失败", err)
 	default:
-		clearAwardCache(c.Request.Context(), award.CompID)
+		invalidateDashboard(c.Request.Context())
 		utils.SuccessWithMessage(c, "申报已撤回", nil)
 	}
 }

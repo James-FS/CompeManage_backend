@@ -4,14 +4,15 @@ import (
 	"CompeManage_backend/database"
 	"CompeManage_backend/models"
 	"CompeManage_backend/utils"
-	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/redis/go-redis/v9"
 )
 
 // PermissionCacheTTL 是权限允许/拒绝判断在 Redis 中的最长缓存时间。
@@ -90,45 +91,19 @@ func RequireAnyPermission(permCodes ...string) gin.HandlerFunc {
 			c.AbortWithStatusJSON(401, gin.H{"msg": "未登录"})
 			return
 		}
-		roleID, ok := c.Get("role_id")
+		roleID, _ := c.Get("role_id")
+		version, _ := c.Get("permission_version")
 		id, validID := roleID.(uint)
-		versionValue, versionOK := c.Get("permission_version")
-		version, validVersion := versionValue.(uint64)
-		if !ok || !validID || id == 0 || !versionOK || !validVersion {
+		_, validVersion := version.(uint64)
+		if !validID || id == 0 || !validVersion {
 			c.AbortWithStatusJSON(403, gin.H{"msg": "角色信息无效，禁止访问"})
 			return
 		}
-
-		cacheKey := fmt.Sprintf("perm:v2:role:%d:version:%d", id, version)
-		ctx := c.Request.Context()
-		rdb := GetRedisClient()
-		var codes []string
-		cacheHit := false
-		if rdb != nil {
-			cacheCtx, cancel := context.WithTimeout(ctx, permissionCacheTimeout)
-			cached, err := rdb.WithTimeout(permissionCacheTimeout).Get(cacheCtx, cacheKey).Result()
-			cancel()
-			cacheHit = err == nil && json.Unmarshal([]byte(cached), &codes) == nil
+		codes, err := UserPermissionCodes(c)
+		if err != nil {
+			c.AbortWithStatusJSON(500, gin.H{"code": 500, "msg": "权限验证服务异常"})
+			return
 		}
-		if !cacheHit {
-			// 将版本约束放进同一个查询，避免把更新后的权限写入旧版本缓存。
-			codes = make([]string, 0)
-			if err := database.DB.WithContext(ctx).Table("permissions").
-				Joins("JOIN role_permissions ON role_permissions.permission_id = permissions.id").
-				Joins("JOIN roles ON roles.id = role_permissions.role_id").
-				Where("roles.id = ? AND roles.permission_version = ? AND roles.delete_time IS NULL", id, version).
-				Pluck("permissions.code", &codes).Error; err != nil {
-				c.AbortWithStatusJSON(500, gin.H{"code": 500, "msg": "权限验证服务异常"})
-				return
-			}
-			if rdb != nil {
-				payload, _ := json.Marshal(codes)
-				cacheCtx, cancel := context.WithTimeout(ctx, permissionCacheTimeout)
-				_ = rdb.WithTimeout(permissionCacheTimeout).Set(cacheCtx, cacheKey, payload, PermissionCacheTTL).Err()
-				cancel()
-			}
-		}
-		c.Set("permission_codes", codes)
 		for _, code := range codes {
 			for _, permCode := range permCodes {
 				if code == permCode {
@@ -146,57 +121,50 @@ func UserPermissionCodes(c *gin.Context) ([]string, error) {
 	if value, ok := c.Get("permission_codes"); ok {
 		return value.([]string), nil
 	}
-	roleID, _ := c.Get("role_id")
-	version, _ := c.Get("permission_version")
+	roleID, version := c.GetUint("role_id"), c.GetUint64("permission_version")
+	if roleID == 0 {
+		return nil, nil
+	}
+	ctx := c.Request.Context()
+	key := fmt.Sprintf("perm:v2:role:%d:version:%d", roleID, version)
+	payload, cacheErr := CacheGet(ctx, key)
 	var codes []string
-	err := database.DB.WithContext(c.Request.Context()).Table("permissions").
+	if cacheErr == nil && json.Unmarshal([]byte(payload), &codes) == nil && codes != nil {
+		c.Set("permission_codes", codes)
+		return codes, nil
+	}
+
+	cacheStats.Add("permission_db_fallback", 1)
+	codes = make([]string, 0)
+	if err := database.DB.WithContext(ctx).Table("permissions").
 		Joins("JOIN role_permissions ON role_permissions.permission_id = permissions.id").
 		Joins("JOIN roles ON roles.id = role_permissions.role_id").
 		Where("roles.id = ? AND roles.permission_version = ? AND roles.delete_time IS NULL", roleID, version).
-		Pluck("permissions.code", &codes).Error
-	if err == nil {
-		c.Set("permission_codes", codes)
+		Pluck("permissions.code", &codes).Error; err != nil {
+		return nil, err
 	}
-	return codes, err
+	if cacheErr == nil || errors.Is(cacheErr, redis.Nil) {
+		CacheJSON(ctx, key, codes, PermissionCacheTTL)
+	}
+	c.Set("permission_codes", codes)
+	return codes, nil
 }
-
-// Redis 是可选加速层，避免故障时拖慢每次权限校验。
-const permissionCacheTimeout = 150 * time.Millisecond
 
 // RequireRole 根据数据库中的当前角色进行校验，不信任 JWT 中可能过期的 RoleCode。
 // 该中间件用于用户管理等必须硬性限制到特定角色的高风险接口。
 func RequireRole(roleCode string) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		userIDVal, exists := c.Get("user_id")
-		if !exists {
+		if c.GetUint("user_id") == 0 {
 			utils.Unauthorized(c, "未登录")
 			c.Abort()
 			return
 		}
-		userID, ok := userIDVal.(uint)
-		if !ok || userID == 0 {
-			utils.Unauthorized(c, "登录信息无效")
-			c.Abort()
-			return
-		}
-
-		var count int64
-		if err := database.DB.WithContext(c.Request.Context()).Table("user_roles").
-			Joins("JOIN roles ON roles.id = user_roles.role_id").
-			Where("user_roles.user_id = ? AND roles.role_code = ?", userID, roleCode).
-			Where("roles.delete_time IS NULL").
-			Count(&count).Error; err != nil {
-			utils.InternalServerError(c, "角色校验失败", err)
-			c.Abort()
-			return
-		}
-		if count != 1 {
+		if c.GetString("role_code") != roleCode {
 			utils.Forbidden(c, "当前角色无权访问该功能")
 			c.Abort()
 			return
 		}
 
-		c.Set("role_code", roleCode)
 		c.Next()
 	}
 }

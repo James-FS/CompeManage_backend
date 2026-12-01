@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"CompeManage_backend/middleware"
 	"crypto/md5"
 	"fmt"
 	"net/http"
@@ -14,14 +15,13 @@ import (
 
 func noticeCacheKey(compID, isLatest, status, start, end string, page, size int) string {
 	raw := fmt.Sprintf("%s|%s|%s|%s|%s|%d|%d", compID, isLatest, status, start, end, page, size)
-	return fmt.Sprintf("cache:notice_list:%x", md5.Sum([]byte(raw)))
+	return fmt.Sprintf("%x", md5.Sum([]byte(raw)))
 }
 
 func TestGetNoticeList_CacheHit(t *testing.T) {
 	rdb := ensureRedisForUserList(t)
-	rdb.FlushDB(t.Context())
 
-	key := noticeCacheKey("", "true", "", "", "", 1, 10)
+	key := middleware.VersionedCacheKey(t.Context(), middleware.NoticeListCache, noticeCacheKey("", "true", "", "", "", 1, 10))
 	rdb.Set(t.Context(), key, `{"list":[],"total":3}`, 0)
 
 	_, w, c := buildGET("/api/notice/list?page=1&page_size=10")
@@ -32,7 +32,7 @@ func TestGetNoticeList_CacheHit(t *testing.T) {
 }
 
 func TestGetNoticeList_AllFiltersAsc(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -48,7 +48,7 @@ func TestGetNoticeList_AllFiltersAsc(t *testing.T) {
 }
 
 func TestGetNoticeList_FindError(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -71,7 +71,6 @@ func TestGetUserList_CacheRemoved(t *testing.T) {
 	rdb := ensureRedisForUserList(t)
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
-	rdb.FlushDB(t.Context())
 
 	// 2026-10-31 合并：缓存键形态随 develop 增加 college 维度；本用例验证旧缓存不再被读取
 	raw := fmt.Sprintf("%s|%s|%d|%d|college:%s", "teacher:v2", "", 1, 10, "")
@@ -93,7 +92,7 @@ func TestGetUserList_CacheRemoved(t *testing.T) {
 // ===================== GetManagerList =====================
 
 func TestGetManagerList_AllFilters(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -113,7 +112,7 @@ func TestGetManagerList_AllFilters(t *testing.T) {
 }
 
 func TestGetManagerList_FindError(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 

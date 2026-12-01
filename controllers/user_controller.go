@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"CompeManage_backend/database"
-	"CompeManage_backend/middleware"
 	"CompeManage_backend/models"
 	"CompeManage_backend/utils"
 	"errors"
@@ -378,9 +377,8 @@ func AssignUserRole(c *gin.Context) {
 	}
 
 	responseData := gin.H{
-		"role_updated":       changed,
-		"cache_refreshed":    true,
-		"cache_retry_queued": false,
+		"role_updated": changed,
+
 		"role": RoleBrief{
 			ID:       targetRole.ID,
 			RoleName: targetRole.RoleName,
@@ -393,24 +391,6 @@ func AssignUserRole(c *gin.Context) {
 		return
 	}
 
-	if cacheErr := middleware.ClearUserPermissionCache(targetUserID); cacheErr != nil {
-		responseData["cache_refreshed"] = false
-		if queueErr := middleware.QueuePermissionCacheInvalidation(targetUserID, cacheErr); queueErr != nil {
-			responseData["manual_follow_up_required"] = true
-			responseData["cache_ttl_seconds"] = int(middleware.PermissionCacheTTL.Seconds())
-			slog.Error("权限缓存刷新失败且创建重试任务失败",
-				"target_user_id", targetUserID,
-				"cache_error", cacheErr,
-				"queue_error", queueErr,
-			)
-			utils.SuccessAccepted(c, "角色已更新，但权限缓存清理失败且未能创建重试任务；旧权限将在缓存过期后失效", responseData)
-			return
-		}
-		responseData["cache_retry_queued"] = true
-		utils.SuccessAccepted(c, "角色已更新，权限缓存正在重试刷新", responseData)
-		return
-	}
-
 	slog.Info("用户角色变更",
 		"operator_id", operatorID,
 		"target_user_id", targetUserID,
@@ -420,7 +400,7 @@ func AssignUserRole(c *gin.Context) {
 		"new_managed_college_id", nullableUintLogValue(req.ManagedCollegeID),
 		"ip", requestIP,
 	)
-	utils.SuccessWithMessage(c, "角色分配成功，请通知目标用户重新登录", responseData)
+	utils.SuccessWithMessage(c, "角色分配成功", responseData)
 }
 
 func validIdentityType(value string) bool {

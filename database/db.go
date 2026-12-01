@@ -88,6 +88,8 @@ func autoMigrate() {
 		// 例如：&moder.User{},
 		&models.User{},
 		&models.Role{},
+		&models.PermissionDefaultsMigration{},
+		&models.CacheInvalidationEvent{},
 		&models.Permission{},
 		&models.College{},
 		&models.Department{},
@@ -108,7 +110,6 @@ func autoMigrate() {
 		&models.ReviewTask{},
 		&models.ReviewRecord{},
 		&models.UserRoleAudit{},
-		&models.PermissionCacheInvalidationTask{},
 	)
 
 	// 重新启用外键检查

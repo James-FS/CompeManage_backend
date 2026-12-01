@@ -4,6 +4,7 @@ import (
 	"CompeManage_backend/database"
 	"CompeManage_backend/models"
 	"CompeManage_backend/utils"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -65,4 +66,15 @@ func Login(c *gin.Context) {
 func checkPassword(dbPassword, inputPassword string) bool {
 	err := bcrypt.CompareHashAndPassword([]byte(dbPassword), []byte(inputPassword))
 	return err == nil
+}
+
+// GetCurrentSession returns the authorization scope already loaded for this request.
+func GetCurrentSession(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	college, _ := c.Get("managed_college_id")
+	utils.Success(c, gin.H{
+		"role":               c.GetString("role_code"),
+		"managed_college_id": college,
+		"permission_version": strconv.FormatUint(c.GetUint64("permission_version"), 10),
+	})
 }

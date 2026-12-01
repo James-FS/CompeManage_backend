@@ -329,7 +329,6 @@ func UpdateAdvisorAward(c *gin.Context) {
 		utils.BadRequest(c, err.Error())
 		return
 	}
-	var compID uint
 	responseCode := 500
 	responseMessage := "修改指导获奖失败"
 	err = database.DB.WithContext(c.Request.Context()).Transaction(func(tx *gorm.DB) error {
@@ -414,7 +413,6 @@ func UpdateAdvisorAward(c *gin.Context) {
 				return err
 			}
 		}
-		compID = a.CompID
 		return nil
 	})
 	if err != nil {
@@ -432,7 +430,7 @@ func UpdateAdvisorAward(c *gin.Context) {
 		}
 		return
 	}
-	clearAwardCache(c.Request.Context(), compID)
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "修改成功，等待管理员审核", nil)
 }
 

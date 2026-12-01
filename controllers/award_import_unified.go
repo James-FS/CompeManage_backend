@@ -464,8 +464,8 @@ func handleUnifiedAwardImport(c *gin.Context, commit bool) {
 		return
 	}
 	if commit {
-		for _, id := range changed {
-			clearAwardCache(c.Request.Context(), id)
+		if len(changed) > 0 {
+			invalidateDashboard(c.Request.Context())
 		}
 		for i := range rows {
 			switch {

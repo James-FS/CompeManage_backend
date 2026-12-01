@@ -2,7 +2,6 @@ package controllers
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -192,7 +191,7 @@ func TestAssignUserRole_PreventsRemovingLastActiveSchoolAdmin(t *testing.T) {
 	assert.Contains(t, body, "至少保留一个校级管理员")
 }
 
-func TestAssignUserRole_CacheFailureReturnsAcceptedAndQueuesRetry(t *testing.T) {
+func TestAssignUserRole_SucceedsWithoutRedis(t *testing.T) {
 	mock := setupUserManageDBMock(t)
 	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
 	previousRedisClient := middleware.RedisClient
@@ -213,10 +212,6 @@ func TestAssignUserRole_CacheFailureReturnsAcceptedAndQueuesRetry(t *testing.T) 
 	mock.ExpectExec("INSERT INTO `user_role_audits`").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO `permission_cache_invalidation_tasks`").
-		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
 
 	operatorID := uint(1)
 	managedCollegeID := uint(2)
@@ -225,46 +220,8 @@ func TestAssignUserRole_CacheFailureReturnsAcceptedAndQueuesRetry(t *testing.T) 
 		ManagedCollegeID: &managedCollegeID,
 	})
 
-	assert.Equal(t, http.StatusAccepted, status)
-	assert.Contains(t, body, "权限缓存正在重试刷新")
-	assert.Contains(t, body, `"cache_refreshed":false`)
-	assert.Contains(t, body, `"cache_retry_queued":true`)
-}
-
-func TestAssignUserRole_CacheAndRetryQueueFailureReturnsTruthfulAcceptedResponse(t *testing.T) {
-	mock := setupUserManageDBMock(t)
-	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
-	previousRedisClient := middleware.RedisClient
-	middleware.RedisClient = nil
-	t.Cleanup(func() { middleware.RedisClient = previousRedisClient })
-
-	expectRoleAssignmentPrelude(mock, 2, 2, "college_admin", 3)
-	mock.ExpectQuery("SELECT .* FROM `colleges`.*LIMIT .*").
-		WithArgs(uint(2), 1).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "name"}).AddRow(2, "计算机学院"))
-	mock.ExpectExec("DELETE FROM `user_roles` WHERE user_id = .*").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("INSERT INTO `user_roles`").WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectExec("UPDATE `users` SET .*managed_college_id.*").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("INSERT INTO `user_role_audits`").WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectCommit()
-	mock.ExpectBegin()
-	mock.ExpectExec("INSERT INTO `permission_cache_invalidation_tasks`").
-		WillReturnError(fmt.Errorf("queue db unavailable"))
-	mock.ExpectRollback()
-
-	operatorID := uint(1)
-	managedCollegeID := uint(2)
-	status, body := buildAssignRoleContext(t, "2", &operatorID, AssignUserRoleReq{
-		RoleID:           2,
-		ManagedCollegeID: &managedCollegeID,
-	})
-
-	assert.Equal(t, http.StatusAccepted, status)
-	assert.Contains(t, body, "未能创建重试任务")
-	assert.Contains(t, body, `"cache_refreshed":false`)
-	assert.Contains(t, body, `"cache_retry_queued":false`)
-	assert.Contains(t, body, `"manual_follow_up_required":true`)
-	assert.Contains(t, body, `"cache_ttl_seconds":300`)
+	assert.Equal(t, http.StatusOK, status)
+	assert.Contains(t, body, `"role_updated":true`)
 }
 
 func TestAssignUserRole_IdempotentRequestDoesNotWriteAudit(t *testing.T) {
@@ -281,7 +238,7 @@ func TestAssignUserRole_IdempotentRequestDoesNotWriteAudit(t *testing.T) {
 	assert.Contains(t, body, `"role_updated":false`)
 }
 
-func TestAssignUserRole_SuccessClearsPermissionCache(t *testing.T) {
+func TestAssignUserRole_DoesNotScanLegacyKeys(t *testing.T) {
 	mock := setupUserManageDBMock(t)
 	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
 	mr := miniredis.RunT(t)
@@ -311,8 +268,8 @@ func TestAssignUserRole_SuccessClearsPermissionCache(t *testing.T) {
 	})
 
 	assert.Equal(t, http.StatusOK, status)
-	assert.Contains(t, body, `"cache_refreshed":true`)
-	assert.False(t, mr.Exists("perm:2:user:list"))
+	assert.Contains(t, body, `"role_updated":true`)
+	assert.True(t, mr.Exists("perm:2:user:list"))
 }
 
 func TestGetAllUsers_RejectsInvalidIdentityType(t *testing.T) {

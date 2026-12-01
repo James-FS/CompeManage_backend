@@ -71,9 +71,9 @@ func TestGrantRolePermissionsByCode_Missing(t *testing.T) {
 	newSeedMySQLTestDB(t)
 	InitData()
 
-	grantRolePermissionsByCode("not_exist_role", []string{"comp:list"}) // 角色缺失
-	grantRolePermissionsByCode("student", []string{"no:such:perm"})     // 权限缺失
-	grantRolePermissionsByCode("student", nil)                          // 空列表
+	(&permissionSeed{db: DB}).grantRolePermissionsByCode("not_exist_role", []string{"comp:list"}) // 角色缺失
+	(&permissionSeed{db: DB}).grantRolePermissionsByCode("student", []string{"no:such:perm"})     // 权限缺失
+	(&permissionSeed{db: DB}).grantRolePermissionsByCode("student", nil)                          // 空列表
 }
 
 var _ = fmt.Sprintf

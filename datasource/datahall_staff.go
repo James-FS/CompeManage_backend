@@ -2,18 +2,16 @@ package datasource
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
-	"net/url"
+	"net/http"
 	"time"
 
 	"CompeManage_backend/config"
 	"CompeManage_backend/database"
-	"CompeManage_backend/middleware"
 	"CompeManage_backend/models"
 
 	"gorm.io/gorm"
@@ -45,50 +43,6 @@ type staffDataResponse struct {
 	Result  staffDataResult `json:"result"`
 }
 
-func getStaffAccessToken() (string, error) {
-	if middleware.RedisClient != nil {
-		token, err := middleware.RedisClient.Get(context.Background(), staffTokenCacheKey).Result()
-		if err == nil && token != "" {
-			return token, nil
-		}
-	}
-
-	authURL := fmt.Sprintf("%s/open_api/authentication/get_access_token?key=%s&secret=%s",
-		config.AppConfig.DataHall.BaseURL,
-		url.QueryEscape(config.AppConfig.DataHall.Key),
-		url.QueryEscape(config.AppConfig.DataHall.Secret),
-	)
-
-	resp, err := httpClient.Get(authURL)
-	if err != nil {
-		return "", fmt.Errorf("获取教职工 token 请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
-	if err != nil {
-		return "", fmt.Errorf("读取教职工 token 响应失败: %w", err)
-	}
-
-	var tr tokenResponse
-	if err := json.Unmarshal(body, &tr); err != nil {
-		return "", fmt.Errorf("解析教职工 token 响应失败: %w", err)
-	}
-
-	if tr.Code != 10000 {
-		return "", fmt.Errorf("获取教职工 token 失败: code=%d, msg=%s", tr.Code, tr.Message)
-	}
-
-	token := tr.Result.AccessToken
-
-	if middleware.RedisClient != nil {
-		middleware.RedisClient.Set(context.Background(), staffTokenCacheKey, token, tokenTTL*time.Second)
-	}
-
-	log.Printf("[DataHall-Staff] token 获取成功，有效期 %d 秒", tr.Result.ExpiresIn)
-	return token, nil
-}
-
 func fetchAllStaff(token string) ([]staffItem, error) {
 	var allStaff []staffItem
 	page := 1
@@ -111,6 +65,10 @@ func fetchAllStaff(token string) ([]staffItem, error) {
 			return nil, fmt.Errorf("请求教职工数据失败(page=%d): %w", page, err)
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			return nil, errDataHallTokenInvalid
+		}
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 		resp.Body.Close()
 		if err != nil {
@@ -128,6 +86,9 @@ func fetchAllStaff(token string) ([]staffItem, error) {
 		}
 
 		if sr.Code != 10000 {
+			if dataHallTokenRejected(sr.Code, sr.Message) {
+				return nil, errDataHallTokenInvalid
+			}
 			return nil, fmt.Errorf("API 返回错误(page=%d): code=%d, msg=%s", page, sr.Code, sr.Message)
 		}
 
@@ -156,13 +117,7 @@ func SyncStaff() {
 	log.Println("[DataHall-Staff] ========== 开始同步教职工数据 ==========")
 	startTime := time.Now()
 
-	token, err := getStaffAccessToken()
-	if err != nil {
-		log.Printf("[DataHall-Staff] 获取 token 失败: %v", err)
-		return
-	}
-
-	staff, err := fetchAllStaff(token)
+	staff, err := fetchWithDataHallToken(staffTokenCacheKey, fetchAllStaff)
 	if err != nil {
 		log.Printf("[DataHall-Staff] 拉取教职工数据失败: %v", err)
 		return

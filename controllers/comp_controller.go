@@ -18,27 +18,14 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/redis/go-redis/v9"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
-const competitionListCacheVersionKey = "cache:comp_list_version"
 const pendingCompetitionCodePrefix = "P"
 
 func clearCompListCache(ctx context.Context) {
-	rdb := middleware.GetRedisClient()
-	if rdb == nil {
-		return
-	}
-	// Readers that started before the mutation can only populate the old version.
-	if err := rdb.Incr(ctx, competitionListCacheVersionKey).Err(); err != nil {
-		logger.Error("赛事目录缓存失效失败", "error", err)
-	}
-	iter := rdb.Scan(ctx, 0, "cache:stats:dashboard:*", 0).Iterator()
-	for iter.Next(ctx) {
-		rdb.Del(ctx, iter.Val())
-	}
+	middleware.InvalidateCaches(ctx, middleware.CompetitionListCache, middleware.DashboardCache)
 }
 
 func levelPrefix(level string) (string, bool) {
@@ -150,20 +137,12 @@ func GetCompetitionList(c *gin.Context) {
 		return
 	}
 	reqBytes, _ := json.Marshal(req)
-	rdb := middleware.GetRedisClient()
 	ctx := c.Request.Context()
-
-	role, _ := c.Get("role_code")
-	// Management responses must reflect reassignment immediately; cache browsing data only.
-	useCache := rdb != nil && role != "school_admin" && role != "college_admin" && role != "competition_manager"
+	role := c.GetString("role_code")
 	var cacheKey, cacheData string
-	if useCache {
-		version, err := rdb.Get(ctx, competitionListCacheVersionKey).Result()
-		useCache = err == nil || errors.Is(err, redis.Nil)
-		if useCache {
-			cacheKey = fmt.Sprintf("cache:comp_list:project_origin_v1:%s:%s:%x", version, competitionCacheIdentity(c), md5.Sum(reqBytes))
-			cacheData, _ = rdb.Get(ctx, cacheKey).Result()
-		}
+	if role != "school_admin" && role != "college_admin" && role != "competition_manager" {
+		suffix := fmt.Sprintf("project_origin_v1:%s:%x", competitionCacheIdentity(c), md5.Sum(reqBytes))
+		cacheKey, cacheData = middleware.ReadVersionedCache(ctx, middleware.CompetitionListCache, suffix)
 	}
 	if cacheData != "" {
 		var resp struct {
@@ -206,16 +185,7 @@ func GetCompetitionList(c *gin.Context) {
 		"page":  req.Page,
 		"size":  req.PageSize,
 	}
-	data, marshalErr := json.Marshal(responseData)
-	if useCache && marshalErr == nil {
-		go func() {
-			asyncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-			defer cancel()
-			if err := rdb.Set(asyncCtx, cacheKey, data, 5*time.Minute).Err(); err != nil {
-				logger.Error("异步缓存写入失败", "cache_key", cacheKey, "error", err)
-			}
-		}()
-	}
+	middleware.CacheJSON(ctx, cacheKey, responseData, 5*time.Minute)
 	if !attachCompetitionCapabilities(c, list) {
 		return
 	}
@@ -673,7 +643,6 @@ func BatchImportCompetition(c *gin.Context) {
 
 	clearCompListCache(c.Request.Context())
 	finalizeRolePromotions(c, promotions, auditReasonImport, nil)
-	InvalidateStatisticsDashboard()
 	utils.SuccessWithMessage(c, "批量导入成功", gin.H{
 		"count":          len(compDirs),
 		"promoted_users": promotedUsersResp(c, promotions),

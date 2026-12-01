@@ -2,10 +2,8 @@ package controllers
 
 import (
 	"CompeManage_backend/database"
-	"CompeManage_backend/middleware"
 	"CompeManage_backend/models"
 	"CompeManage_backend/utils"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -115,16 +113,6 @@ func mapAwardStatusFromInt(status int) string {
 	}
 }
 
-func clearAwardCache(ctx context.Context, compID interface{}) {
-	rdb := middleware.GetRedisClient()
-	cacheKey := fmt.Sprintf("cache:awards:%v", compID)
-	if rdb != nil {
-		rdb.Del(ctx, cacheKey)
-		// Dashboard cache keys include this generation. Advancing it invalidates
-		// every scope without synchronously scanning Redis with KEYS.
-		rdb.Incr(ctx, "cache:stats:dashboard:generation")
-	}
-}
 func getLeaderMember(members []models.RegMember, fallback models.User) (string, string, string, string) {
 	for _, m := range members {
 		if m.IsLeader {
@@ -451,7 +439,7 @@ func DeleteImportedAward(c *gin.Context) {
 		return
 	}
 
-	clearAwardCache(c.Request.Context(), award.CompID)
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "获奖记录已删除", nil)
 }
 
@@ -520,7 +508,7 @@ func BatchDeleteImportedAwards(c *gin.Context) {
 		return
 	}
 
-	clearAwardCache(c.Request.Context(), req.CompID)
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, fmt.Sprintf("已删除 %d 条获奖记录", len(req.IDs)), nil)
 }
 
@@ -1037,7 +1025,7 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 			utils.InternalServerError(c, "事务提交失败", err)
 			return
 		}
-		clearAwardCache(c.Request.Context(), req.CompID)
+		invalidateDashboard(c.Request.Context())
 		utils.SuccessWithMessage(c, "重新申报成功，待审核", gin.H{"award_id": resubmitAwardID, "reg_id": regID})
 		return
 	}
@@ -1071,7 +1059,7 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 		return
 	}
 
-	clearAwardCache(c.Request.Context(), req.CompID)
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "补录申报成功，待审核", gin.H{"award_id": award.ID, "reg_id": regID})
 }
 
@@ -1379,7 +1367,7 @@ func PassAwardAudit(c *gin.Context) {
 		utils.InternalServerError(c, "事务提交失败", err)
 		return
 	}
-	clearAwardCache(c.Request.Context(), award.CompID)
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "审核已通过", nil)
 }
 
@@ -1463,7 +1451,7 @@ func RejectAwardAudit(c *gin.Context) {
 		return
 	}
 
-	clearAwardCache(c.Request.Context(), award.CompID)
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "已驳回", nil)
 }
 
@@ -1533,11 +1521,9 @@ func BatchPassAwardAudit(c *gin.Context) {
 				}
 			}
 		}
-		defer func() {
-			for compID := range compIDSet {
-				clearAwardCache(c.Request.Context(), compID)
-			}
-		}()
+		if len(compIDSet) > 0 {
+			invalidateDashboard(c.Request.Context())
+		}
 	}
 
 	if err := tx.Commit().Error; err != nil {
@@ -1615,11 +1601,9 @@ func BatchRejectAwardAudit(c *gin.Context) {
 				}
 			}
 		}
-		defer func() {
-			for compID := range compIDSet {
-				clearAwardCache(c.Request.Context(), compID)
-			}
-		}()
+		if len(compIDSet) > 0 {
+			invalidateDashboard(c.Request.Context())
+		}
 	}
 
 	if err := tx.Commit().Error; err != nil {

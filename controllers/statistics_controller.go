@@ -9,6 +9,7 @@ import (
 	"CompeManage_backend/utils"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -72,25 +73,15 @@ func GetStatisticsDashboard(c *gin.Context) {
 	if months <= 0 || months > 24 {
 		months = 6
 	}
-	rdb := middleware.GetRedisClient()
 	ctx := c.Request.Context()
-	generation := ""
-	if scope.IsCollegeAdmin() {
-		// The source can change when the manager's profile is synchronized.
-		rdb = nil
-	}
-	if rdb != nil {
-		generation, _ = rdb.Get(ctx, "cache:stats:dashboard:generation").Result()
-	}
-	cacheKey := fmt.Sprintf("cache:stats:dashboard:v6:%s:%d:%s:%d:m%d", generation, scope.UserID, scope.RoleCode, managedCollegeID, months)
 	includeCompetitionStats := c.Query("include_competition_stats") != "false"
-	if !includeCompetitionStats {
-		cacheKey += ":overview"
-	}
-
-	cacheData := ""
-	if rdb != nil {
-		cacheData, _ = rdb.Get(ctx, cacheKey).Result()
+	var cacheKey, cacheData string
+	if !scope.IsCollegeAdmin() {
+		suffix := fmt.Sprintf("v6:%d:%s:%d:m%d", scope.UserID, scope.RoleCode, managedCollegeID, months)
+		if !includeCompetitionStats {
+			suffix += ":overview"
+		}
+		cacheKey, cacheData = middleware.ReadVersionedCache(ctx, middleware.DashboardCache, suffix)
 	}
 	if cacheData != "" {
 		var cachedResp gin.H
@@ -147,25 +138,22 @@ func GetStatisticsDashboard(c *gin.Context) {
 		return
 	}
 
-	var regPending int64
-	_ = newRegBase().Where("registers.status IN ?", []int{0, 3}).Count(&regPending).Error
-	var regPassed int64
-	_ = newRegBase().Where("registers.status IN ?", []int{1, 4}).Count(&regPassed).Error
-
-	var declarePending int64
-	_ = newDeclareBase().Where("declare_status = ?", 1).Count(&declarePending).Error
-	var declareTotal int64
-	_ = newDeclareBase().Count(&declareTotal).Error
-
-	var awardPending int64
-	_ = newAwardBase().Where("awards.status IN ?", []string{"draft", "pending", "0"}).Count(&awardPending).Error
-	var awardApproved int64
-	_ = newAwardBase().Where("awards.status IN ?", []string{"approved", "1"}).Count(&awardApproved).Error
-	var awardStudents int64
-	_ = newAwardBase().Joins("JOIN award_members ON award_members.award_id = awards.id AND award_members.delete_time IS NULL").Where("awards.status IN ?", []string{"approved", "1"}).Count(&awardStudents).Error
-
-	var summaryArchived int64
-	_ = newSummaryBase().Where("summaries.status = ?", 1).Count(&summaryArchived).Error
+	var regPending, regPassed, declarePending, declareTotal int64
+	var awardPending, awardApproved, awardStudents, summaryArchived int64
+	if err := errors.Join(
+		newRegBase().Where("registers.status IN ?", []int{0, 3}).Count(&regPending).Error,
+		newRegBase().Where("registers.status IN ?", []int{1, 4}).Count(&regPassed).Error,
+		newDeclareBase().Where("declare_status = ?", 1).Count(&declarePending).Error,
+		newDeclareBase().Count(&declareTotal).Error,
+		newAwardBase().Where("awards.status IN ?", []string{"draft", "pending", "0"}).Count(&awardPending).Error,
+		newAwardBase().Where("awards.status IN ?", []string{"approved", "1"}).Count(&awardApproved).Error,
+		newAwardBase().Joins("JOIN award_members ON award_members.award_id = awards.id AND award_members.delete_time IS NULL").Where("awards.status IN ?", []string{"approved", "1"}).Count(&awardStudents).Error,
+		newSummaryBase().Where("summaries.status = ?", 1).Count(&summaryArchived).Error,
+	); err != nil {
+		utils.InternalServerError(c, "查询看板指标失败", err)
+		return
+	}
+	partial := false
 
 	pendingAudits := declarePending + regPending + awardPending
 
@@ -174,6 +162,8 @@ func GetStatisticsDashboard(c *gin.Context) {
 		Group("name").
 		Order("value desc").
 		Scan(&levelRows).Error; err != nil {
+		partial = true
+		logger.Error("查询赛事分布失败", "error", err)
 		levelRows = []levelDistributionItem{}
 	}
 
@@ -185,6 +175,8 @@ func GetStatisticsDashboard(c *gin.Context) {
 		Order("value desc").
 		Limit(8).
 		Scan(&collegeRows).Error; err != nil {
+		partial = true
+		logger.Error("查询学院报名分布失败", "error", err)
 		collegeRows = []collegeRankItem{}
 	}
 
@@ -212,7 +204,10 @@ func GetStatisticsDashboard(c *gin.Context) {
 	regTrendQuery := newRegBase().Select("DATE_FORMAT(registers.create_time, '%Y-%m') as month, COUNT(*) as value").
 		Where("registers.create_time >= ? AND registers.create_time < ?", firstMonth, nextMonth).
 		Group("DATE_FORMAT(registers.create_time, '%Y-%m')")
-	_ = regTrendQuery.Scan(&regMonthRows).Error
+	if err := regTrendQuery.Scan(&regMonthRows).Error; err != nil {
+		partial = true
+		logger.Error("查询报名趋势失败", "error", err)
+	}
 	for _, item := range regMonthRows {
 		if _, ok := monthStartMap[item.Month]; ok {
 			regMonthMap[item.Month] = item.Value
@@ -223,7 +218,10 @@ func GetStatisticsDashboard(c *gin.Context) {
 	awardTrendQuery := newAwardBase().Select("DATE_FORMAT(awards.create_time, '%Y-%m') as month, COUNT(*) as value").
 		Where("awards.create_time >= ? AND awards.create_time < ?", firstMonth, nextMonth).
 		Group("DATE_FORMAT(awards.create_time, '%Y-%m')")
-	_ = awardTrendQuery.Scan(&awardMonthRows).Error
+	if err := awardTrendQuery.Scan(&awardMonthRows).Error; err != nil {
+		partial = true
+		logger.Error("查询获奖趋势失败", "error", err)
+	}
 	for _, item := range awardMonthRows {
 		if _, ok := monthStartMap[item.Month]; ok {
 			awardMonthMap[item.Month] = item.Value
@@ -281,6 +279,7 @@ func GetStatisticsDashboard(c *gin.Context) {
 		compStats := make([]competitionStatItem, 0)
 		if err := dashboardCompetitionStats(newCompBase().
 			Joins("LEFT JOIN users comp_manager ON comp_manager.id = comp_directories.manager_id AND comp_manager.delete_time IS NULL")).Scan(&compStats).Error; err != nil {
+			partial = true
 			logger.Error("查询单项赛事统计失败", "error", err)
 			compStats = []competitionStatItem{}
 		}
@@ -290,28 +289,17 @@ func GetStatisticsDashboard(c *gin.Context) {
 		if err := newCompBase().Joins("LEFT JOIN users comp_manager ON comp_manager.id = comp_directories.manager_id AND comp_manager.delete_time IS NULL").
 			Distinct("COALESCE(NULLIF(TRIM(comp_manager.college), ''), '未知学院')").
 			Pluck("COALESCE(NULLIF(TRIM(comp_manager.college), ''), '未知学院')", &colleges).Error; err != nil {
+			partial = true
 			logger.Error("查询赛事所属单位失败", "error", err)
 		}
 		responseData["data"].(gin.H)["competition_colleges"] = colleges
 	}
 
-	// 4. 异步写入 Redis，设置 60 秒过期（2026-10-29：原 10 分钟在目录批量导入后
-	// 长时间显示陈旧的"赛事总数=1"，配合 InvalidateStatisticsDashboard 即时失效）
-	go func() {
-		asyncCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		data, err := json.Marshal(responseData)
-		if err != nil {
-			logger.Error("异步缓存JSON序列化失败", "cache_key", cacheKey, "error", err)
-			return
-		}
-		if rdb == nil {
-			return
-		}
-		if err := rdb.Set(asyncCtx, cacheKey, data, 60*time.Second).Err(); err != nil {
-			logger.Error("异步缓存写入失败", "cache_key", cacheKey, "error", err)
-		}
-	}()
+	if partial {
+		responseData["data"].(gin.H)["partial"] = true
+	} else {
+		middleware.CacheJSON(ctx, cacheKey, responseData, time.Minute)
+	}
 
 	// responseData 已经是完整响应信封。与 Redis 缓存命中时直接返回的结构保持一致，
 	// 避免缓存未命中时被 utils.Success 再包一层，导致前端读不到 data.summary。
@@ -413,14 +401,6 @@ func maxInt64(a int64, b int64) int64 {
 	return b
 }
 
-// InvalidateStatisticsDashboard 批量导入/审核等数据变更后即时失效统计看板缓存。
-// 与 comp_controller 的缓存清扫保持一致（generation 代际）。
-func InvalidateStatisticsDashboard() {
-	rdb := middleware.GetRedisClient()
-	if rdb == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	rdb.Incr(ctx, "cache:stats:dashboard:generation")
+func invalidateDashboard(ctx context.Context) {
+	middleware.InvalidateCaches(ctx, middleware.DashboardCache)
 }
