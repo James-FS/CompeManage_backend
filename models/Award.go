@@ -5,7 +5,7 @@ import "time"
 type Award struct {
 	BaseModel
 	CompID            uint    `gorm:"index;not null;comment:冗余赛事ID方便查询" json:"comp_id"`
-	RegID             uint    `gorm:"index;comment:可选关联报名ID" json:"reg_id"`
+	RegID             uint    `gorm:"index;default:null;unique;comment:可选关联报名ID" json:"reg_id"`
 	ParticipationType string  `gorm:"type:varchar(20)" json:"participation_type"`
 	Remark            string  `gorm:"type:text" json:"remark"`
 	ProjectName       string  `gorm:"type:varchar(255)" json:"project_name"`
