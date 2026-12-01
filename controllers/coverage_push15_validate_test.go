@@ -34,7 +34,7 @@ func emptyLookup() *awardImportLookup {
 		awards:        map[string][]models.Award{},
 		legacyAwards:  map[string][]models.Award{},
 		registrations: map[uint]map[uint]bool{},
-		memberships:   map[uint]map[string]map[uint]bool{},
+		memberships:   map[uint]map[uint]bool{},
 	}
 }
 
@@ -394,8 +394,8 @@ func TestValidateAwardRows_OtherMembershipBlocked(t *testing.T) {
 	mock.ExpectQuery("SELECT award_members.student_id, award_members.award_id").
 		WillReturnRows(sqlmock.NewRows([]string{"student_id", "award_id"}).AddRow(11, 99))
 
-	_, _, err := validateAwardRows(database.DB, 1, []AwardImportRow{importRow("S001", "项目A")}, false)
+	result, bad, err := validateAwardRows(database.DB, 1, []AwardImportRow{importRow("S001", "项目A")}, false)
 	assert.NoError(t, err)
-	// 2026-11-30 改为项目维度：同赛事不同项目可录（不再拦截）。
-	// assert.Equal(t, 1, bad)  // 不再拦截，bad 应为 0
+	assert.Equal(t, 1, bad)
+	assert.Contains(t, result[0].Error, "已有其他获奖记录")
 }
