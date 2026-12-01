@@ -379,7 +379,10 @@ func GetCompAwards(c *gin.Context) {
 }
 
 func canDeleteImportedAward(scope *UserAccessScope, award models.Award) bool {
-	return award.Source == "import" && scope != nil && (scope.IsSchoolAdmin() || scope.RoleCode == "competition_manager")
+	// 2026-12-01 修改：管理员/负责人可删除所有已通过申报（含学生申报）。
+	// 旧规则只允许 source=import（导入的），学生申报（source=supplement）不能删除。
+	// 新规则按 scope 权限：校级管理员或该赛事负责人可删除任何来源的申报。
+	return scope != nil && (scope.IsSchoolAdmin() || scope.RoleCode == "competition_manager")
 }
 
 func softDeleteImportedAwards(tx *gorm.DB, ids []uint) error {
