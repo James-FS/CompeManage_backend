@@ -195,6 +195,9 @@ func GetAwardChanges(c *gin.Context) {
 func GetAdvisorAwards(c *gin.Context) {
 	user, ok := requireAwardAdvisorUser(c)
 	if !ok {
+		// 2026-12-01 修改：非指导老师角色（如赛事负责人/院管理员）进入"我的指导获奖"，
+		// 不返回 403"没有权限"，而是返回空列表（前端显示"暂无您指导的获奖项目"）。
+		utils.Success(c, gin.H{"list": []interface{}{}, "total": 0, "page": 1, "size": 10})
 		return
 	}
 	page, _ := strconv.Atoi(c.DefaultQuery("page", "1"))
@@ -236,6 +239,8 @@ func GetAdvisorAwards(c *gin.Context) {
 func GetAdvisorAwardDetail(c *gin.Context) {
 	user, ok := requireAwardAdvisorUser(c)
 	if !ok {
+		// 2026-12-01 修改：非指导老师角色返回 404（而非 403 没有权限）。
+		utils.NotFound(c, "未找到您指导的获奖记录")
 		return
 	}
 	id, err := strconv.ParseUint(c.Param("id"), 10, 32)
