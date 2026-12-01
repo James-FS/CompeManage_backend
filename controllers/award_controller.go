@@ -795,7 +795,8 @@ func SubmitStudentAwardSupplement(c *gin.Context) {
 	} else if existingRegFound {
 		// 2026-11-30 改为按项目维度（project_name）查询：同赛事多项目可录。
 		// 旧逻辑按 reg_id（同赛事同队长一个报名）→ 同赛事第二个项目复用 reg_id 被拦截。
-		err := tx.Where("comp_id = ? AND project_name = ?", req.CompID, req.TeamName).First(&existingAward).Error
+		// 2026-12-01 修复：项目名比较用 TRIM（避免尾随空格/大小写差异导致误判）。
+		err := tx.Where("comp_id = ? AND TRIM(project_name) = TRIM(?)", req.CompID, req.TeamName).First(&existingAward).Error
 		if err == nil {
 			switch existingAward.Status {
 			case "rejected":
@@ -1651,7 +1652,7 @@ func validateStudentAwardDetails(kind, category, level string, date time.Time, m
 	if kind == "team" && len(members) < 2 {
 		return errors.New("团队赛必须填写队长和至少一名团队成员")
 	}
-	if category != "国家级" && category != "省部级" && category != "省级" && category != "校级" {
+	if category != "国际级" && category != "国家级" && category != "省部级" && category != "省级" && category != "校级" {
 		return errors.New("请选择有效的获奖类别")
 	}
 	if level != "一等奖" && level != "二等奖" && level != "三等奖" {
