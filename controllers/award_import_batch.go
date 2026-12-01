@@ -123,7 +123,7 @@ type awardImportLookup struct {
 	awards        map[string][]models.Award
 	legacyAwards  map[string][]models.Award
 	registrations map[uint]map[uint]bool
-	memberships   map[uint]map[string]map[uint]bool // studentID -> projectKey -> awardID
+	memberships   map[uint]map[uint]bool
 }
 
 // Join the requested identifiers instead of matching them in Go: username
@@ -163,7 +163,7 @@ func loadAwardImportUsers(tx *gorm.DB, names []string, teachers bool) (map[strin
 func loadAwardImportLookup(tx *gorm.DB, compID uint, rows []AwardImportRow) (*awardImportLookup, error) {
 	data := &awardImportLookup{
 		awards: map[string][]models.Award{}, legacyAwards: map[string][]models.Award{},
-		registrations: map[uint]map[uint]bool{}, memberships: map[uint]map[string]map[uint]bool{},
+		registrations: map[uint]map[uint]bool{}, memberships: map[uint]map[uint]bool{},
 	}
 	students, teachers, projects := []string{}, []string{}, []string{}
 	studentSet, teacherSet, projectSet := map[string]bool{}, map[string]bool{}, map[string]bool{}
@@ -257,13 +257,8 @@ func loadAwardImportLookup(tx *gorm.DB, compID uint, rows []AwardImportRow) (*aw
 		for _, member := range members {
 			addReg(member.StudentID, member.RegID)
 		}
-		// 2026-11-30 修改：按项目维度（project_key）区分，同赛事不同项目可多条。
-		var memberships []struct {
-			StudentID  uint
-			AwardID    uint
-			ProjectKey *string
-		}
-		if err := tx.Model(&models.AwardMember{}).Select("award_members.student_id, award_members.award_id, awards.project_key").
+		var memberships []models.AwardMember
+		if err := tx.Model(&models.AwardMember{}).Select("award_members.student_id, award_members.award_id").
 			Joins("JOIN awards ON awards.id = award_members.award_id").
 			Where("awards.comp_id = ? AND awards.delete_time IS NULL AND award_members.student_id IN ?", compID, chunk).
 			Find(&memberships).Error; err != nil {
@@ -271,16 +266,9 @@ func loadAwardImportLookup(tx *gorm.DB, compID uint, rows []AwardImportRow) (*aw
 		}
 		for _, member := range memberships {
 			if data.memberships[member.StudentID] == nil {
-				data.memberships[member.StudentID] = map[string]map[uint]bool{}
+				data.memberships[member.StudentID] = map[uint]bool{}
 			}
-			pk := ""
-			if member.ProjectKey != nil {
-				pk = *member.ProjectKey
-			}
-			if data.memberships[member.StudentID][pk] == nil {
-				data.memberships[member.StudentID][pk] = map[uint]bool{}
-			}
-			data.memberships[member.StudentID][pk][member.AwardID] = true
+			data.memberships[member.StudentID][member.AwardID] = true
 		}
 	}
 	return data, nil
