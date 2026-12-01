@@ -3,7 +3,6 @@ package middleware
 import (
 	"CompeManage_backend/database"
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -63,16 +62,11 @@ func TestRequirePermission_DeniedPermissionCacheReturnsForbidden(t *testing.T) {
 }
 
 func TestRequireRole_AllowsMatchingSingleRole(t *testing.T) {
-	mock := setupAuthMiddlewareDBMock(t)
-	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
-	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `user_roles` JOIN roles").
-		WithArgs(uint(7), "school_admin").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
-
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/perm/member/list", nil)
 	c.Set("user_id", uint(7))
+	c.Set("role_code", "school_admin")
 
 	RequireRole("school_admin")(c)
 
@@ -81,12 +75,6 @@ func TestRequireRole_AllowsMatchingSingleRole(t *testing.T) {
 }
 
 func TestRequireRole_DeniesNonMatchingOrDuplicateRole(t *testing.T) {
-	mock := setupAuthMiddlewareDBMock(t)
-	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
-	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `user_roles` JOIN roles").
-		WithArgs(uint(8), "school_admin").
-		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
-
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/perm/member/list", nil)
@@ -98,20 +86,13 @@ func TestRequireRole_DeniesNonMatchingOrDuplicateRole(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, w.Code)
 }
 
-func TestRequireRole_DatabaseError(t *testing.T) {
-	mock := setupAuthMiddlewareDBMock(t)
-	defer func() { assert.NoError(t, mock.ExpectationsWereMet()) }()
-	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `user_roles` JOIN roles").
-		WithArgs(uint(9), "school_admin").
-		WillReturnError(fmt.Errorf("db error"))
-
+func TestRequireRole_NoAuthenticatedUser(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(w)
 	c.Request = httptest.NewRequest(http.MethodGet, "/api/perm/member/list", nil)
-	c.Set("user_id", uint(9))
 
 	RequireRole("school_admin")(c)
 
 	assert.True(t, c.IsAborted())
-	assert.Equal(t, http.StatusInternalServerError, w.Code)
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
@@ -73,6 +74,10 @@ func fetchAllColleges(token string) ([]collegeItem, error) {
 			return nil, fmt.Errorf("请求机构数据失败(page=%d): %w", page, err)
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			return nil, errDataHallTokenInvalid
+		}
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 		resp.Body.Close()
 		if err != nil {
@@ -90,6 +95,9 @@ func fetchAllColleges(token string) ([]collegeItem, error) {
 		}
 
 		if cr.Code != 10000 {
+			if dataHallTokenRejected(cr.Code, cr.Message) {
+				return nil, errDataHallTokenInvalid
+			}
 			return nil, fmt.Errorf("API 返回错误(page=%d): code=%d, msg=%s", page, cr.Code, cr.Message)
 		}
 
@@ -118,13 +126,7 @@ func SyncColleges() {
 	log.Println("[DataHall-College] ========== 开始同步组织机构数据 ==========")
 	startTime := time.Now()
 
-	token, err := getAccessToken()
-	if err != nil {
-		log.Printf("[DataHall-College] 获取 token 失败: %v", err)
-		return
-	}
-
-	colleges, err := fetchAllColleges(token)
+	colleges, err := fetchWithDataHallToken(tokenCacheKey, fetchAllColleges)
 	if err != nil {
 		log.Printf("[DataHall-College] 拉取机构数据失败: %v", err)
 		return

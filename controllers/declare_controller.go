@@ -146,6 +146,7 @@ func CreateDeclare(c *gin.Context) {
 
 	sourceID := declaration.ID
 	finalizeRolePromotions(c, promotions, auditReasonDeclare, &sourceID)
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "创建成功", gin.H{
 		"declaration":    declaration,
 		"promoted_users": promotedUsersResp(c, promotions),
@@ -341,6 +342,7 @@ func SubmitDeclare(c *gin.Context) {
 		return
 	}
 
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "申报已提交，等待审核", nil)
 }
 
@@ -380,6 +382,7 @@ func RevokeDeclare(c *gin.Context) {
 		return
 	}
 
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "申报已撤回，可重新编辑", nil)
 }
 
@@ -579,6 +582,7 @@ func DeleteDeclare(c *gin.Context) {
 		return
 	}
 
+	invalidateDashboard(c.Request.Context())
 	utils.SuccessWithMessage(c, "删除成功", nil)
 }
 
@@ -733,6 +737,7 @@ func AuditDeclare(c *gin.Context) {
 		clearCompListCache(c.Request.Context())
 		utils.SuccessWithMessage(c, "申报审核通过", nil)
 	default:
+		invalidateDashboard(c.Request.Context())
 		utils.SuccessWithMessage(c, "申报审核拒绝", nil)
 	}
 }

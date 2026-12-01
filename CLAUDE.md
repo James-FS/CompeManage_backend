@@ -420,16 +420,7 @@ func TestWithConfig(t *testing.T) {
 
 #### 7. 依赖 Redis 的函数
 
-`clearCompListCache` 等函数依赖 Redis，单元测试只覆盖错误路径：
-
-```go
-// ✅ 可以测试：参数错误、记录不存在等（不触发 Redis）
-func TestDeleteCompetition_NotFound(t *testing.T) { ... }
-func TestDeleteCompetition_Started(t *testing.T) { ... }
-
-// ❌ 跳过：成功后会调用 clearCompListCache
-// func TestDeleteCompetition_Success(t *testing.T) { ... }
-```
+缓存测试使用独立的 `miniredis` 实例。通过测试控制缓存键与缓存版本，可以断言缓存命中、失效和故障回退。运行测试时避免连接开发或生产 Redis。
 
 #### 8. Mock 期望顺序
 
@@ -610,13 +601,13 @@ go tool cover -func=coverage.out
 
 | 文件 | 函数 | 测试类型 |
 |------|------|----------|
-| `award_controller.go` | `clearAwardCache` | Mock Redis |
+| `statistics_controller.go` | `invalidateDashboard` | 独立内存 Redis |
 | `middleware/auth.go` | `RequirePermission` | Mock Redis + DB |
 
 ### 不建议单元测试的函数
 
 - `file.Open()` 系统级错误分支
-- `logger.Fatal`、`InitRedis` 失败分支（会 `os.Exit`，只能测成功路径并做可达性跳过）
+- `logger.Fatal` 会调用 `os.Exit`，在子进程中测试该路径。
 - ~~`SyncStudents`、`updateExpiredComps`~~（已用 httptest + sqlmock 覆盖，见 `datasource/datahall_sync_test.go`、`utils/scheduler_test.go`）
 
 ### CI

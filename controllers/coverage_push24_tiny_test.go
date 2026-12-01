@@ -42,7 +42,7 @@ func TestRemoveUploadedFile_IgnoresLocalPath(t *testing.T) {
 
 // GetUserList：page_size 超上限裁剪到 50
 func TestGetUserList_PageSizeClamp2(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 

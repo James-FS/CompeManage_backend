@@ -121,7 +121,7 @@ func dashboardCountOK(mock sqlmock.Sqlmock, n int) {
 }
 
 func TestGetStatisticsDashboard_MonthsClampAndFallbacks(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -155,7 +155,7 @@ func TestGetStatisticsDashboard_MonthsClampAndFallbacks(t *testing.T) {
 }
 
 func TestGetStatisticsDashboard_CompetitionsCountError(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -171,7 +171,7 @@ func TestGetStatisticsDashboard_CompetitionsCountError(t *testing.T) {
 }
 
 func TestGetStatisticsDashboard_RegistrationsCountError(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -191,7 +191,7 @@ func TestGetStatisticsDashboard_RegistrationsCountError(t *testing.T) {
 // ===================== GetCompetitionList 剩余分支 =====================
 
 func TestGetCompetitionList_ScopeError(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -204,7 +204,7 @@ func TestGetCompetitionList_ScopeError(t *testing.T) {
 }
 
 func TestGetCompetitionList_CountError(t *testing.T) {
-	ensureRedisForUserList(t).FlushDB(t.Context())
+
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
 
@@ -224,7 +224,6 @@ func TestGetCompetitionList_CountError(t *testing.T) {
 func TestUpdateDeclare_ManagerChangePromotesTeacher(t *testing.T) {
 	mock := setupUnorderedDBMock(t)
 	defer mock.ExpectationsWereMet()
-	ensureRedisForUserList(t).FlushDB(t.Context())
 
 	mock.ExpectQuery("SELECT .* FROM `comp_declarations`").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "declare_status", "manager_id", "college_id"}).AddRow(1, 0, 4, 3))

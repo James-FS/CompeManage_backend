@@ -8,21 +8,17 @@ import (
 
 	"CompeManage_backend/middleware"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 )
 
-
 // ensureRedisForUserList 为 GetUserList 注入可用的 Redis 客户端（Get 会命中 miss，异步写入被丢弃）
 func ensureRedisForUserList(t *testing.T) *redis.Client {
 	t.Helper()
-	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:6379"})
-	if err := rdb.Ping(t.Context()).Err(); err != nil {
-		_ = rdb.Close()
-		t.Skip("redis 不可用，跳过 GetUserList 缓存相关断言")
-	}
+	rdb := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
 	previous := middleware.RedisClient
 	middleware.RedisClient = rdb
 	t.Cleanup(func() { middleware.RedisClient = previous; _ = rdb.Close() })
@@ -35,8 +31,6 @@ func ensureRedisForUserList(t *testing.T) *redis.Client {
 func TestGetUserList_SuccessByRole(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
-
-	ensureRedisForUserList(t).FlushDB(t.Context())
 
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
@@ -57,8 +51,6 @@ func TestGetUserList_TeacherIdentityBranch(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
-	ensureRedisForUserList(t).FlushDB(t.Context())
-
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery("SELECT .* FROM `users`").
@@ -76,8 +68,6 @@ func TestGetUserList_TeacherIdentityBranch(t *testing.T) {
 func TestGetUserList_AwardAdvisorBranch(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
-
-	ensureRedisForUserList(t).FlushDB(t.Context())
 
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
@@ -102,8 +92,6 @@ func TestGetUserList_AwardAdvisorDefaultRoleFallback(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
-	ensureRedisForUserList(t).FlushDB(t.Context())
-
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
 	mock.ExpectQuery("SELECT .* FROM `users`").
@@ -125,8 +113,6 @@ func TestGetUserList_PageSizeClamped(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
-	ensureRedisForUserList(t).FlushDB(t.Context())
-
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
 	mock.ExpectQuery("SELECT .* FROM `users`").
@@ -142,8 +128,6 @@ func TestGetUserList_PageSizeClamped(t *testing.T) {
 func TestGetUserList_WithSearch(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
-
-	ensureRedisForUserList(t).FlushDB(t.Context())
 
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`.*realname LIKE .*").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
@@ -163,9 +147,6 @@ func TestGetUserList_CountError(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
-	rdb := ensureRedisForUserList(t)
-	rdb.FlushDB(t.Context())
-
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnError(fmt.Errorf("db error"))
 
@@ -180,9 +161,6 @@ func TestGetUserList_CountError(t *testing.T) {
 func TestGetUserList_FindError(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
-
-	rdb := ensureRedisForUserList(t)
-	rdb.FlushDB(t.Context())
 
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))
@@ -200,9 +178,6 @@ func TestGetUserList_FindError(t *testing.T) {
 func TestGetUserList_AwardAdvisorRoleQueryError(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
-
-	rdb := ensureRedisForUserList(t)
-	rdb.FlushDB(t.Context())
 
 	mock.ExpectQuery("SELECT count\\(\\*\\) FROM `users`").
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(1))

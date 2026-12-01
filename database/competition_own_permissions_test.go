@@ -19,7 +19,7 @@ func TestCollegeManagerPermissionSeedPreservesRevocations(t *testing.T) {
 	}
 	// No grant or permission-version write when permission rows already exist.
 	mock.ExpectCommit()
-	ensureCollegeManagerPermissions()
+	(&permissionSeed{db: DB}).ensureCollegeManagerPermissions()
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -43,6 +43,6 @@ func TestCollegeManagerPermissionSeedCreatesGrantsAtomically(t *testing.T) {
 	}
 	mock.ExpectExec("UPDATE `roles` SET `permission_version`=permission_version \\+ 1").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
-	ensureCollegeManagerPermissions()
+	(&permissionSeed{db: DB}).ensureCollegeManagerPermissions()
 	require.NoError(t, mock.ExpectationsWereMet())
 }

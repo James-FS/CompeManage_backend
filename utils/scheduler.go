@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-func StartCompStatusScheduler(interval time.Duration) (stop func()) {
+func StartCompStatusScheduler(interval time.Duration, onChange ...func()) (stop func()) {
 	stopCh := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
@@ -16,12 +16,12 @@ func StartCompStatusScheduler(interval time.Duration) (stop func()) {
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 
-		updateExpiredComps()
+		updateExpiredComps(onChange...)
 
 		for {
 			select {
 			case <-ticker.C:
-				updateExpiredComps()
+				updateExpiredComps(onChange...)
 			case <-stopCh:
 				return
 			}
@@ -37,7 +37,15 @@ func StartCompStatusScheduler(interval time.Duration) (stop func()) {
 	}
 }
 
-func updateExpiredComps() {
+func updateExpiredComps(onChange ...func()) {
+	changed := false
+	defer func() {
+		if changed {
+			for _, notify := range onChange {
+				notify()
+			}
+		}
+	}()
 	now := time.Now()
 
 	// 1) 未开始 -> 进行中：报名开始后自动进入进行中。
@@ -60,6 +68,7 @@ func updateExpiredComps() {
 			return
 		}
 		if startResult.RowsAffected > 0 {
+			changed = true
 			log.Printf("[Scheduler] 已将 %d 个竞赛状态更新为进行中", startResult.RowsAffected)
 		}
 	}
@@ -84,6 +93,7 @@ func updateExpiredComps() {
 			return
 		}
 		if endResult.RowsAffected > 0 {
+			changed = true
 			log.Printf("[Scheduler] 已将 %d 个竞赛状态更新为已结束", endResult.RowsAffected)
 		}
 	}

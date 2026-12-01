@@ -1,111 +1,87 @@
 package middleware
 
 import (
+	"context"
 	"testing"
-	"time"
 
+	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
-	"github.com/stretchr/testify/assert"
+	"github.com/spf13/viper"
+	"github.com/stretchr/testify/require"
 )
 
-// 保存/还原全局 RedisClient
-func withRedisClient(t *testing.T, c *redis.Client) {
-	t.Helper()
-	prev := RedisClient
-	RedisClient = c
-	t.Cleanup(func() { RedisClient = prev })
+func TestCacheGenerationIgnoresLateWrites(t *testing.T) {
+	usePermissionRedis(t)
+	ctx := t.Context()
+	oldKey := VersionedCacheKey(ctx, NoticeListCache, "page-1")
+	require.NotEmpty(t, oldKey)
+
+	InvalidateCaches(ctx, NoticeListCache)
+	newKey := VersionedCacheKey(ctx, NoticeListCache, "page-1")
+	require.NotEqual(t, oldKey, newKey)
+	CacheJSON(ctx, oldKey, "old list", PermissionCacheTTL)
+	_, err := CacheGet(ctx, newKey)
+	require.ErrorIs(t, err, redis.Nil)
+}
+
+func TestCacheGenerationDoesNotReuseAnEvictedVersion(t *testing.T) {
+	server := usePermissionRedis(t)
+	ctx := t.Context()
+	oldKey := VersionedCacheKey(ctx, DashboardCache, "overview")
+	CacheJSON(ctx, oldKey, "old data", PermissionCacheTTL)
+	server.Del("cache:generation:" + DashboardCache)
+	newKey := VersionedCacheKey(ctx, DashboardCache, "overview")
+	require.NotEmpty(t, newKey)
+	require.NotEqual(t, oldKey, newKey)
+}
+
+func TestInitRedisIsOptional(t *testing.T) {
+	previous := RedisClient
+	t.Cleanup(func() { require.NoError(t, CloseRedis()); RedisClient = previous })
+	server := miniredis.RunT(t)
+	previousHost, previousPort := viper.GetString("redis.host"), viper.GetInt("redis.port")
+	viper.Set("redis.host", server.Host())
+	viper.Set("redis.port", server.Port())
+	t.Cleanup(func() { viper.Set("redis.host", previousHost); viper.Set("redis.port", previousPort) })
+	server.Close()
+	InitRedis()
+	require.NotNil(t, RedisClient)
+	require.Empty(t, VersionedCacheKey(t.Context(), DashboardCache, "overview"))
 }
 
 func localRedis(t *testing.T) *redis.Client {
 	t.Helper()
-	t.Cleanup(func() { redis.NewClient(&redis.Options{Addr: "localhost:6379", DB: 9}).FlushDB(t.Context()) })
-	rdb := redis.NewClient(&redis.Options{Addr: "localhost:6379", DB: 9})
-	if rdb.Ping(t.Context()).Err() != nil {
-		t.Skip("本地 Redis 不可用")
-	}
-	return rdb
+	client := redis.NewClient(&redis.Options{Addr: miniredis.RunT(t).Addr()})
+	t.Cleanup(func() { _ = client.Close() })
+	return client
 }
 
-func unreachableRedis() *redis.Client {
-	return redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 200 * time.Millisecond})
+func withRedisClient(t *testing.T, client *redis.Client) {
+	t.Helper()
+	previous := RedisClient
+	RedisClient = client
+	t.Cleanup(func() { RedisClient = previous })
 }
 
-// ===================== ClearUserPermissionCache =====================
+func TestCacheInvalidationRetriesAfterRedisRecovers(t *testing.T) {
+	server := usePermissionRedis(t)
+	initialClient := RedisClient
+	const namespace = "redis-recovery-test"
+	defer pendingInvalidations.Delete(namespace)
+	oldKey := VersionedCacheKey(t.Context(), namespace, "summary")
+	CacheJSON(t.Context(), oldKey, "old data", PermissionCacheTTL)
 
-func TestClearUserPermissionCache_InvalidArgs(t *testing.T) {
-	withRedisClient(t, nil)
-	assert.EqualError(t, ClearUserPermissionCache(1), "Redis客户端未初始化")
+	unavailable := redis.NewClient(&redis.Options{Addr: server.Addr()})
+	require.NoError(t, unavailable.Close())
+	RedisClient = unavailable
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	InvalidateCaches(ctx, namespace)
+	require.Empty(t, VersionedCacheKey(t.Context(), namespace, "summary"))
 
-	withRedisClient(t, unreachableRedis())
-	assert.EqualError(t, ClearUserPermissionCache(0), "用户ID无效")
-}
-
-// 扫描失败 → 重试 3 次后返回错误
-func TestClearUserPermissionCache_RetriesThenFails(t *testing.T) {
-	withRedisClient(t, unreachableRedis())
-	start := time.Now()
-	err := ClearUserPermissionCache(5)
-	assert.Error(t, err)
-	assert.GreaterOrEqual(t, time.Since(start), 300*time.Millisecond) // 100ms + 200ms 两次退避
-}
-
-func TestClearUserPermissionCache_ClearsKeys(t *testing.T) {
-	rdb := localRedis(t)
-	withRedisClient(t, rdb)
-	ctx := t.Context()
-	rdb.Set(ctx, "perm:77:comp:list", "1", time.Minute)
-	rdb.Set(ctx, "perm:77:comp:delete", "1", time.Minute)
-	rdb.Set(ctx, "perm:78:comp:list", "1", time.Minute)
-
-	assert.NoError(t, ClearUserPermissionCache(77))
-
-	assert.Equal(t, int64(0), rdb.Exists(ctx, "perm:77:comp:list").Val())
-	assert.Equal(t, int64(0), rdb.Exists(ctx, "perm:77:comp:delete").Val())
-	assert.Equal(t, int64(1), rdb.Exists(ctx, "perm:78:comp:list").Val())
-}
-
-// ===================== ClearAwardImportPermissionCache =====================
-
-func TestClearAwardImportPermissionCache_NilClient(t *testing.T) {
-	withRedisClient(t, nil)
-	assert.NoError(t, ClearAwardImportPermissionCache())
-}
-
-func TestClearAwardImportPermissionCache_ScanError(t *testing.T) {
-	withRedisClient(t, unreachableRedis())
-	assert.Error(t, ClearAwardImportPermissionCache())
-}
-
-func TestClearAwardImportPermissionCache_Clears(t *testing.T) {
-	rdb := localRedis(t)
-	withRedisClient(t, rdb)
-	ctx := t.Context()
-	rdb.Set(ctx, "perm:v2:role:1:version:2:award:import", "1", time.Minute)
-	rdb.Set(ctx, "perm:v2:role:9:version:2:award:import", "1", time.Minute)
-
-	assert.NoError(t, ClearAwardImportPermissionCache())
-
-	assert.Equal(t, int64(0), rdb.Exists(ctx, "perm:v2:role:1:version:2:award:import").Val())
-	assert.Equal(t, int64(0), rdb.Exists(ctx, "perm:v2:role:9:version:2:award:import").Val())
-}
-
-// ===================== InitRedis / GetRedisClient / CloseRedis =====================
-
-func TestInitRedis_Success(t *testing.T) {
-	localRedis(t) // 不可达则跳过（失败分支会 os.Exit，不可单测）
-	prev := RedisClient
-	t.Cleanup(func() {
-		RedisClient = prev
-	})
-
-	InitRedis()
-
-	assert.NotNil(t, GetRedisClient())
-	assert.NoError(t, CloseRedis())
-	assert.Nil(t, GetRedisClient())
-}
-
-func TestCloseRedis_NilClient(t *testing.T) {
-	withRedisClient(t, nil)
-	assert.NoError(t, CloseRedis())
+	RedisClient = initialClient
+	newKey, value := ReadVersionedCache(t.Context(), namespace, "summary")
+	require.NotEmpty(t, newKey)
+	require.NotEqual(t, oldKey, newKey)
+	require.Empty(t, value)
 }

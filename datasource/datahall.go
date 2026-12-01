@@ -2,19 +2,16 @@ package datasource
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"net/url"
 	"time"
 
 	"CompeManage_backend/config"
 	"CompeManage_backend/database"
-	"CompeManage_backend/middleware"
 	"CompeManage_backend/models"
 
 	"golang.org/x/crypto/bcrypt"
@@ -23,7 +20,6 @@ import (
 
 const (
 	tokenCacheKey   = "datahall:access_token"
-	tokenTTL        = 7000
 	perPage         = 500
 	httpTimeout     = 30 * time.Second
 	maxResponseSize = 10 << 20
@@ -70,50 +66,6 @@ type studentDataResponse struct {
 
 // --- Token 管理 ---
 
-func getAccessToken() (string, error) {
-	if middleware.RedisClient != nil {
-		token, err := middleware.RedisClient.Get(context.Background(), tokenCacheKey).Result()
-		if err == nil && token != "" {
-			return token, nil
-		}
-	}
-
-	authURL := fmt.Sprintf("%s/open_api/authentication/get_access_token?key=%s&secret=%s",
-		config.AppConfig.DataHall.BaseURL,
-		url.QueryEscape(config.AppConfig.DataHall.Key),
-		url.QueryEscape(config.AppConfig.DataHall.Secret),
-	)
-
-	resp, err := httpClient.Get(authURL)
-	if err != nil {
-		return "", fmt.Errorf("获取 token 请求失败: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
-	if err != nil {
-		return "", fmt.Errorf("读取 token 响应失败: %w", err)
-	}
-
-	var tr tokenResponse
-	if err := json.Unmarshal(body, &tr); err != nil {
-		return "", fmt.Errorf("解析 token 响应失败: %w", err)
-	}
-
-	if tr.Code != 10000 {
-		return "", fmt.Errorf("获取 token 失败: code=%d, msg=%s", tr.Code, tr.Message)
-	}
-
-	token := tr.Result.AccessToken
-
-	if middleware.RedisClient != nil {
-		middleware.RedisClient.Set(context.Background(), tokenCacheKey, token, tokenTTL*time.Second)
-	}
-
-	log.Printf("[DataHall] token 获取成功，有效期 %d 秒", tr.Result.ExpiresIn)
-	return token, nil
-}
-
 // --- 数据拉取 ---
 
 func fetchAllStudents(token string) ([]studentItem, error) {
@@ -142,6 +94,10 @@ func fetchAllStudents(token string) ([]studentItem, error) {
 			return nil, fmt.Errorf("请求学生数据失败(page=%d): %w", page, err)
 		}
 
+		if resp.StatusCode == http.StatusUnauthorized {
+			resp.Body.Close()
+			return nil, errDataHallTokenInvalid
+		}
 		respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseSize))
 		resp.Body.Close()
 		if err != nil {
@@ -159,6 +115,9 @@ func fetchAllStudents(token string) ([]studentItem, error) {
 		}
 
 		if sr.Code != 10000 {
+			if dataHallTokenRejected(sr.Code, sr.Message) {
+				return nil, errDataHallTokenInvalid
+			}
 			return nil, fmt.Errorf("API 返回错误(page=%d): code=%d, msg=%s", page, sr.Code, sr.Message)
 		}
 
@@ -189,13 +148,7 @@ func SyncStudents() {
 	log.Println("[DataHall] ========== 开始同步学生数据 ==========")
 	startTime := time.Now()
 
-	token, err := getAccessToken()
-	if err != nil {
-		log.Printf("[DataHall] 获取 token 失败: %v", err)
-		return
-	}
-
-	students, err := fetchAllStudents(token)
+	students, err := fetchWithDataHallToken(tokenCacheKey, fetchAllStudents)
 	if err != nil {
 		log.Printf("[DataHall] 拉取学生数据失败: %v", err)
 		return

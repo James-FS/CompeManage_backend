@@ -1029,7 +1029,7 @@ func ImportAward(c *gin.Context) {
 		return
 	}
 	cacheStarted := time.Now()
-	clearAwardCache(c.Request.Context(), compID)
+	invalidateDashboard(c.Request.Context())
 	log.Printf("[award-import] completed comp_id=%d rows=%d invalid=%d imported=%d existing=%d setting_lock_wait=%s competition_lock_wait=%s validate=%s write=%s commit=%s transaction=%s cache_invalidation=%s total=%s", compID, len(rows), bad, created, existing, settingLockWait, competitionLockWait, validationDuration, writeDuration, commitDuration, transactionDuration, time.Since(cacheStarted), time.Since(requestStarted))
 	for i := range rows {
 		switch {
@@ -1194,7 +1194,7 @@ func UpdateAwardMember(c *gin.Context) {
 		utils.InternalServerError(c, "保存失败", err)
 		return
 	}
-	clearAwardCache(c.Request.Context(), a.CompID)
+	invalidateDashboard(c.Request.Context())
 	utils.Success(c, nil)
 }
 
@@ -1272,6 +1272,6 @@ func UpdateAwardTeam(c *gin.Context) {
 		utils.InternalServerError(c, "修改失败", err)
 		return
 	}
-	clearAwardCache(c.Request.Context(), a.CompID)
+	invalidateDashboard(c.Request.Context())
 	utils.Success(c, nil)
 }
