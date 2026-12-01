@@ -60,7 +60,9 @@ func requireAwardAdvisorUser(c *gin.Context) (models.User, bool) {
 		return models.User{}, false
 	}
 	role := c.GetString("role_code")
-	if role != "teacher" && role != "competition_manager" {
+	// 2026-12-01 修改：赛事负责人和院级管理员也是老师（会指导学生比赛），可看指导获奖。
+	// 旧规则排除 college_admin，导致院级管理员看不到"我的指导获奖"。
+	if role != "teacher" && role != "competition_manager" && role != "college_admin" {
 		utils.Forbidden(c, "没有指导获奖权限")
 		return models.User{}, false
 	}

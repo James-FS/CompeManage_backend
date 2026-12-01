@@ -132,7 +132,8 @@ func ensureAwardStudentPermissions() {
 	ensurePerm("award:import", "导入获奖信息", "导入获奖名单和编辑获奖信息")
 	ensurePerm("award:advisor:list", "查看指导获奖", "查看本人指导的获奖项目")
 	ensurePerm("award:advisor:update", "修改指导获奖", "修改本人指导的待审核或退回填报")
-	for _, role := range []string{"teacher", "competition_manager"} {
+	// 2026-12-01 修改：院级管理员也是老师（会指导学生比赛），可看指导获奖。
+	for _, role := range []string{"teacher", "competition_manager", "college_admin"} {
 		grantRolePermissionsByCode(role, []string{"award:advisor:list", "award:advisor:update"})
 	}
 
