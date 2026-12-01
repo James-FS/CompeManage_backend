@@ -278,7 +278,7 @@ func (r *advisorAwardEdit) validate() error {
 	if r.ProjectName == "" || len([]rune(r.ProjectName)) > 255 {
 		return errors.New("项目名称不能为空且不能超过255字")
 	}
-	if r.AwardCategory != "国家级" && r.AwardCategory != "省部级" && r.AwardCategory != "省级" && r.AwardCategory != "校级" {
+	if r.AwardCategory != "国际级" && r.AwardCategory != "国家级" && r.AwardCategory != "省部级" && r.AwardCategory != "省级" && r.AwardCategory != "校级" {
 		return errors.New("请选择有效的获奖类别")
 	}
 	awardName, err := normalizeAwardName(r.AwardName)
