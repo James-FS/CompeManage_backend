@@ -311,7 +311,7 @@ func SetupRoutes(r *gin.Engine) {
 		)
 	}
 
-	statistics := r.Group("/api/statistics", middleware.AuthRequired())
+	statistics := r.Group("/api/statistics", middleware.AuthRequired(), middleware.RequireRole("school_admin"))
 	{
 		statistics.GET("/dashboard", controllers.GetStatisticsDashboard)
 		statistics.GET("/dashboard/competitions", controllers.GetDashboardCompetitionStats)

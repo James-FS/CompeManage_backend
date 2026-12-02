@@ -6,6 +6,7 @@ import (
 	"CompeManage_backend/utils"
 	"context"
 	"crypto/md5"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -132,18 +134,23 @@ var uploadAllowedExts = map[string]map[string]bool{
 	"temp":               allUploadExts,
 }
 
-// calcFileMD5 计算上传文件的 MD5 哈希
-func calcFileMD5(file *multipart.FileHeader) (string, error) {
+func calcUploadFileHash(file *multipart.FileHeader, bizType string, uploaderID uint) (string, error) {
 	src, err := file.Open()
 	if err != nil {
 		return "", err
 	}
 	defer src.Close()
-	hash := md5.New()
-	if _, err := io.Copy(hash, src); err != nil {
+	digest := md5.New()
+	if bizType == "award_cert" || bizType == "award_proof" {
+		// Award proof uploads belong to the account that supplied the file.
+		digest = sha256.New()
+		fmt.Fprintf(digest, "%d:", uploaderID)
+	}
+	if _, err := io.Copy(digest, src); err != nil {
 		return "", err
 	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
+	// Keep the existing 32-character file identifier used by download and cleanup links.
+	return hex.EncodeToString(digest.Sum(nil)[:md5.Size]), nil
 }
 
 // sanitizeFilename 清理文件名，去除危险字符
@@ -180,82 +187,86 @@ func UploadFile(c *gin.Context) {
 		return
 	}
 
-	db := database.DB.WithContext(c.Request.Context())
-
-	// 计算文件 MD5
-	fileHash, err := calcFileMD5(file)
+	uploaderID, _ := c.Get("user_id")
+	uid, _ := uploaderID.(uint)
+	fileHash, err := calcUploadFileHash(file, bizType, uid)
 	if err != nil {
 		utils.InternalServerError(c, "文件校验失败", err)
 		return
 	}
 
-	// 获取上传用户ID
-	var uploaderID uint
-	if id, exists := c.Get("user_id"); exists {
-		uploaderID = id.(uint)
-	}
-
-	// ext 已在文件格式校验时声明过（line 76），这里复用
 	originalName := sanitizeFilename(file.Filename)
-
-	// 用 INSERT 作为分布式锁：先插入记录，抢到锁的才写文件
-	// INSERT 失败（1062 duplicate key）→ 抢不到锁 → 查询已有记录返回
+	dir := filepath.Join(savePathRoot, time.Now().Format("200601"))
+	dst := filepath.Join(dir, fileHash+"_"+originalName)
 	record := models.FileRecord{
 		FileHash:     fileHash,
 		OriginalName: originalName,
-		StoragePath:  "", // 先占位，文件保存成功后再填入
+		StoragePath:  "/" + filepath.ToSlash(dst),
 		FileSize:     file.Size,
 		FileExt:      ext,
 		BizType:      bizType,
-		UploaderID:   uploaderID,
+		UploaderID:   uid,
 	}
-	if err := db.Create(&record).Error; err != nil {
-		// INSERT 失败，说明另一个请求先插成功了，直接返回已有记录
-		var existingRecord models.FileRecord
-		if err2 := db.Where("file_hash = ? AND biz_type = ?", fileHash, bizType).First(&existingRecord).Error; err2 == nil {
-			utils.Success(c, gin.H{
-				"url":       buildDownloadURL(existingRecord.BizType, existingRecord.FileHash, existingRecord.OriginalName),
-				"name":      existingRecord.OriginalName,
-				"size":      existingRecord.FileSize,
-				"file_ext":  existingRecord.FileExt,
-				"mime_type": mimeTypeForExtension(existingRecord.FileExt),
-			})
+
+	// The unique index serializes duplicate uploads. Publish the row after the file is ready.
+	db := database.DB.WithContext(c.Request.Context())
+	var storageErr error
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&record).Error; err != nil {
+			return err
+		}
+		storageErr = saveUploadToDisk(file, dst)
+		return storageErr
+	})
+	if storageErr != nil {
+		utils.InternalServerError(c, "文件保存失败", storageErr)
+		return
+	}
+	if err != nil {
+		var duplicate *mysql.MySQLError
+		if !errors.As(err, &duplicate) || duplicate.Number != 1062 {
+			utils.InternalServerError(c, "文件记录保存失败", err)
 			return
 		}
-		utils.InternalServerError(c, "文件记录保存失败", err)
-		return
+		var existingRecord models.FileRecord
+		if lookupErr := db.Where("file_hash = ? AND biz_type = ?", fileHash, bizType).First(&existingRecord).Error; lookupErr != nil || existingRecord.StoragePath == "" {
+			utils.InternalServerError(c, "文件记录保存失败", err)
+			return
+		}
+		record = existingRecord
 	}
 
-	// INSERT 成功，获得了分布式锁，开始保存物理文件
-	subDir := time.Now().Format("200601")
-	finalDir := filepath.Join(savePathRoot, subDir)
-	if err := os.MkdirAll(finalDir, os.ModePerm); err != nil {
-		db.Delete(&record) // 目录创建失败，删记录释放锁
-		utils.InternalServerError(c, "服务器存储初始化失败", err)
-		return
-	}
-
-	newFileName := fmt.Sprintf("%s_%s", fileHash, originalName)
-	dst := filepath.Join(finalDir, newFileName)
-	if err := c.SaveUploadedFile(file, dst); err != nil {
-		db.Delete(&record) // 文件保存失败，删记录释放锁
-		utils.InternalServerError(c, "文件保存失败", err)
-		return
-	}
-
-	// 文件保存成功，更新 storage_path 并返回
-	storagePath := "/" + filepath.ToSlash(dst)
-	db.Model(&record).Updates(map[string]interface{}{
-		"storage_path": storagePath,
-	})
-	// 返回受控下载 URL，前端访问时走 /api/file/download 受权限校验
 	utils.Success(c, gin.H{
-		"url":       buildDownloadURL(bizType, fileHash, originalName),
-		"name":      originalName,
-		"size":      file.Size,
-		"file_ext":  ext,
-		"mime_type": mimeTypeForExtension(ext),
+		"url":       buildDownloadURL(record.BizType, record.FileHash, record.OriginalName),
+		"name":      record.OriginalName,
+		"size":      record.FileSize,
+		"file_ext":  record.FileExt,
+		"mime_type": mimeTypeForExtension(record.FileExt),
 	})
+}
+
+func saveUploadToDisk(file *multipart.FileHeader, dst string) error {
+	src, err := file.Open()
+	if err != nil {
+		return err
+	}
+	defer src.Close()
+
+	dir := filepath.Dir(dst)
+	if err := os.MkdirAll(dir, os.ModePerm); err != nil {
+		return err
+	}
+	temp, err := os.CreateTemp(dir, ".upload-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp.Name())
+	_, copyErr := io.Copy(temp, src)
+	closeErr := temp.Close()
+	if err := errors.Join(copyErr, closeErr); err != nil {
+		return err
+	}
+	return os.Rename(temp.Name(), dst)
 }
 
 // buildDownloadURL 构造受控下载 URL
@@ -274,9 +285,9 @@ func DownloadFile(c *gin.Context) {
 		return
 	}
 
-	// 从 filename 提取 md5（格式: md5_originalname）
-	md5Part := strings.SplitN(filename, "_", 2)[0]
-	if len(md5Part) != 32 {
+	// 从 filename 提取附件标识（格式: hash_originalname）
+	fileHash := strings.SplitN(filename, "_", 2)[0]
+	if len(fileHash) != 32 {
 		utils.BadRequest(c, "无效的文件名格式")
 		return
 	}
@@ -286,7 +297,7 @@ func DownloadFile(c *gin.Context) {
 
 	// 查询 file_records 验证文件存在且属于该 biz_type
 	var record models.FileRecord
-	if err := db.Where("file_hash = ? AND biz_type = ?", md5Part, fileType).First(&record).Error; err != nil {
+	if err := db.Where("file_hash = ? AND biz_type = ?", fileHash, fileType).First(&record).Error; err != nil {
 		utils.NotFound(c, "文件不存在")
 		return
 	}

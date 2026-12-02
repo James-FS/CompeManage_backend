@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"CompeManage_backend/database"
 	"CompeManage_backend/models"
 	"context"
 	"fmt"
@@ -209,4 +210,44 @@ func TestAwardImportBatchMySQL(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAwardImportDeduplicatesProjectsMySQL(t *testing.T) {
+	db := newAwardMySQLTestDB(t)
+	student := models.User{Username: "MULTI_PROJECT", Realname: "测试学生", College: "学院甲", IdentityType: "student"}
+	require.NoError(t, db.Create(&student).Error)
+	comp := models.CompDirectory{CompCode: "MULTI_PROJECT", CompName: "多项目导入测试", CompLevel: "校级", ManagerID: student.ID}
+	require.NoError(t, db.Create(&comp).Error)
+	require.NoError(t, db.AutoMigrate(&models.CacheInvalidationEvent{}))
+	require.NoError(t, database.InstallCacheInvalidationOutbox(db))
+
+	base := AwardImportRow{StudentNumber: student.Username, Name: student.Realname, College: student.College, AwardMonth: "2026.10", Category: "校级", AwardName: "一等奖"}
+	rows := []AwardImportRow{base, base, base}
+	rows[0].ProjectName, rows[1].ProjectName, rows[2].ProjectName = "项目A", "项目B", " 项目B "
+	for i := range rows {
+		rows[i].RowNumber = i + 2
+	}
+
+	scope := &UserAccessScope{RoleCode: "school_admin", UserID: student.ID}
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		checked, bad, err := validateAwardRows(tx, comp.ID, rows, false)
+		require.NoError(t, err)
+		require.Zero(t, bad)
+		require.True(t, checked[2].Duplicate)
+		created, skipped, projects, err := writeAwardImportRows(tx, scope, comp.ID, checked)
+		require.NoError(t, err)
+		require.Equal(t, 2, created)
+		require.Equal(t, 1, skipped)
+		require.Equal(t, 2, projects)
+		return nil
+	}))
+
+	var projects []string
+	require.NoError(t, db.Model(&models.AwardMember{}).Joins("JOIN awards ON awards.id = award_members.award_id").
+		Where("awards.comp_id = ? AND award_members.student_id = ?", comp.ID, student.ID).
+		Pluck("awards.project_name", &projects).Error)
+	require.ElementsMatch(t, []string{"项目A", "项目B"}, projects)
+	var namespaces []string
+	require.NoError(t, db.Model(&models.CacheInvalidationEvent{}).Pluck("namespace", &namespaces).Error)
+	require.Contains(t, namespaces, models.DashboardCache)
 }

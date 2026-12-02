@@ -2,7 +2,8 @@ package controllers
 
 import (
 	"bytes"
-	"errors"
+	"crypto/md5"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -15,8 +16,9 @@ import (
 	"CompeManage_backend/database"
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/gin-gonic/gin"
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/assert"
-	"gorm.io/driver/mysql"
+	gormmysql "gorm.io/driver/mysql"
 	"gorm.io/gorm"
 )
 
@@ -25,7 +27,7 @@ func setupDBMock(t *testing.T) sqlmock.Sqlmock {
 	db, mock, err := sqlmock.New()
 	assert.NoError(t, err)
 
-	gormDB, err := gorm.Open(mysql.New(mysql.Config{
+	gormDB, err := gorm.Open(gormmysql.New(gormmysql.Config{
 		Conn:                      db,
 		SkipInitializeWithVersion: true,
 	}), &gorm.Config{})
@@ -49,7 +51,7 @@ func mockFileFound(mock sqlmock.Sqlmock) {
 	// INSERT 失败
 	mock.ExpectBegin()
 	mock.ExpectExec("INSERT INTO `file_records`").
-		WillReturnError(errors.New("Duplicate entry"))
+		WillReturnError(&mysql.MySQLError{Number: 1062, Message: "Duplicate entry"})
 	mock.ExpectRollback()
 	// fallback 查已有记录
 	rows := sqlmock.NewRows([]string{"id", "file_hash", "biz_type", "storage_path", "original_name", "file_size", "file_ext", "uploader_id", "create_time", "update_time", "delete_time"}).
@@ -277,11 +279,9 @@ func TestUploadFile_MkdirAllFails(t *testing.T) {
 	mock := setupDBMock(t)
 	defer mock.ExpectationsWereMet()
 
-	mockInsertSuccess(mock)
-	// MkdirAll 失败时，代码会调用 db.Delete(&record) 释放锁
 	mock.ExpectBegin()
-	mock.ExpectExec("DELETE FROM `file_records`").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	mock.ExpectExec("INSERT INTO `file_records`").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectRollback()
 
 	tempDir := t.TempDir()
 	blockingFile := filepath.Join(tempDir, "notices")
@@ -345,7 +345,7 @@ func TestSanitizeFilename(t *testing.T) {
 	})
 }
 
-func TestCalcFileMD5(t *testing.T) {
+func TestCalcUploadFileHash_LegacyMD5(t *testing.T) {
 	tests := []struct {
 		name     string
 		content  string
@@ -387,37 +387,27 @@ func TestCalcFileMD5(t *testing.T) {
 			fileHeaders := req.MultipartForm.File["file"]
 			assert.GreaterOrEqual(t, len(fileHeaders), 1)
 
-			result, err := calcFileMD5(fileHeaders[0])
+			result, err := calcUploadFileHash(fileHeaders[0], "notice", 7)
 			assert.NoError(t, err)
 			assert.Equal(t, tt.expected, result)
 		})
 	}
 }
 
-func TestCalcFileMD5_OpenError(t *testing.T) {
-	// multipart.FileHeader.Open() 在正常情况下不会返回错误，
-	// 此分支在实际场景中难以触发（文件描述符耗尽等系统级错误）
-	// 保留测试结构，但跳过实际执行
-	t.Skip("FileHeader.Open() 错误分支依赖系统资源耗尽，难以在测试中模拟")
-}
-
-// TestUploadFile_SaveUploadedFileFails 模拟文件保存失败（MkdirAll 成功但 SaveUploadedFile 失败）
 func TestUploadFile_SaveUploadedFileFails(t *testing.T) {
 	mock := setupDBMock(t)
 	defer mock.ExpectationsWereMet()
 
-	mockInsertSuccess(mock)
-	// SaveUploadedFile 失败时，代码会调用 db.Delete(&record) 释放锁
 	mock.ExpectBegin()
-	mock.ExpectExec("DELETE FROM `file_records`").WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	mock.ExpectExec("INSERT INTO `file_records`").WillReturnResult(sqlmock.NewResult(1, 1))
+	mock.ExpectRollback()
 
-	// 创建一个不可读的目录（模拟 SaveUploadedFile 失败）
 	tempDir := t.TempDir()
 	noticeDir := filepath.Join(tempDir, "notices")
-	// 先创建 notices 为文件而非目录，这样 SaveUploadedFile 会失败
-	err := os.WriteFile(noticeDir, []byte("blocker"), 0644)
-	assert.NoError(t, err)
+	fileContent := []byte("test content")
+	// A directory occupies the final path, so renaming the staging file fails.
+	dst := filepath.Join(noticeDir, time.Now().Format("200601"), fmt.Sprintf("%x_test.pdf", md5.Sum(fileContent)))
+	assert.NoError(t, os.MkdirAll(dst, 0755))
 
 	originalNoticeDir := uploadDirs["notice"]
 	uploadDirs["notice"] = noticeDir
@@ -425,7 +415,6 @@ func TestUploadFile_SaveUploadedFileFails(t *testing.T) {
 		uploadDirs["notice"] = originalNoticeDir
 	}()
 
-	fileContent := []byte("test content")
 	formFields := map[string]string{"type": "notice"}
 	body, contentType := createMultipartRequest(fileContent, "test.pdf", "file", formFields)
 
@@ -437,9 +426,11 @@ func TestUploadFile_SaveUploadedFileFails(t *testing.T) {
 
 	UploadFile(c)
 
-	// SaveUploadedFile 失败，DB 记录被删除，返回 500
 	assert.Equal(t, http.StatusInternalServerError, w.Code, "文件保存失败应该返回 500")
 	assert.Contains(t, w.Body.String(), "服务器内部错误", "应该提示服务器错误")
+	entries, err := os.ReadDir(filepath.Dir(dst))
+	assert.NoError(t, err)
+	assert.Len(t, entries, 1, "临时文件应该清理")
 }
 
 // TestUploadFile_DBInsertFails 测试 INSERT 失败时（如 duplicate key）能 fallback 到已存在记录

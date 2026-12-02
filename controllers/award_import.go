@@ -876,25 +876,20 @@ func validateAwardRows(tx *gorm.DB, compID uint, input []AwardImportRow, require
 			continue
 		}
 	}
-	// Resolve file duplicates only after student validation. A bad copy must not
-	// prevent a corrected copy from being imported, and cross-team claims must
-	// not depend on whichever row happened to appear first.
-	// 2026-12-02 修复：允许同一学生同赛事多项目（不同 project_name）。
-	// 旧逻辑按赛事维度拦截（一个学生只能在一个团队），导致多项目被拒。
-	// 新逻辑只标记同 project_name 多行为重复，不同 project_name 可录。
-	studentRows := map[uint][]int{}
-	for i, row := range result {
-		if row.Error == "" {
-			studentRows[row.UserID] = append(studentRows[row.UserID], i)
-		}
+	// 同一赛事按学生和项目去重，保留每组第一条通过校验的记录。
+	type studentProject struct {
+		studentID  uint
+		projectKey string
 	}
-	for _, indices := range studentRows {
-		first := result[indices[0]]
-		for _, i := range indices[1:] {
-			if database.AwardProjectKey(result[i].ProjectName) == database.AwardProjectKey(first.ProjectName) {
-				result[i].Duplicate = true  // 同 project_name 多行 → 重复
-			}
+	seen := make(map[studentProject]struct{}, len(result))
+	for i := range result {
+		row := &result[i]
+		if row.Error != "" {
+			continue
 		}
+		key := studentProject{studentID: row.UserID, projectKey: database.AwardProjectKey(row.ProjectName)}
+		_, row.Duplicate = seen[key]
+		seen[key] = struct{}{}
 	}
 	log.Printf("[award-import] validation rows=%d lookup=%s rules=%s invalid=%d", len(input), lookupDuration, time.Since(validationStarted), bad)
 	return result, bad, nil

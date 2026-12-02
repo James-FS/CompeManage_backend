@@ -334,10 +334,16 @@ func TestValidateAwardRows_DuplicateWithinFile(t *testing.T) {
 	mock := setupRegDBMock(t)
 	defer mock.ExpectationsWereMet()
 
-	// 两个学生各一行同项目 → 合法；同一学生两行同项目 → 后行标记 Duplicate
-	rows := []AwardImportRow{importRow("S001", "项目A"), importRow("S001", "项目A")}
+	rows := []AwardImportRow{
+		importRow("S001", "项目A"),
+		importRow("S001", "项目B"),
+		importRow("S001", " 项目B "),
+		importRow("S002", "项目B"),
+		importRow("S001", "项目A"),
+	}
 	mock.ExpectQuery("SELECT users.id, users.username, users.realname, users.college, users.major, users.class_name, requested.lookup_username").
-		WillReturnRows(userRow(11, "S001", "张三", "计算机学院", "软件工程"))
+		WillReturnRows(userRow(11, "S001", "张三", "计算机学院", "软件工程").
+			AddRow(12, "S002", "张三", "计算机学院", "软件工程", "S002"))
 	mock.ExpectQuery("SELECT .* FROM `awards`").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "comp_id", "project_key", "project_name"}))
 	mock.ExpectQuery("SELECT id, leader_id FROM `registers`").
@@ -350,8 +356,11 @@ func TestValidateAwardRows_DuplicateWithinFile(t *testing.T) {
 	result, bad, err := validateAwardRows(database.DB, 1, rows, false)
 	assert.NoError(t, err)
 	assert.Equal(t, 0, bad)
-	assert.False(t, result[0].Duplicate)
-	assert.True(t, result[1].Duplicate)
+	if assert.Len(t, result, len(rows)) {
+		for i, duplicate := range []bool{false, false, true, false, true} {
+			assert.Equal(t, duplicate, result[i].Duplicate, "row %d", i)
+		}
+	}
 }
 
 func TestValidateAwardRows_CrossTeamConflictInFile(t *testing.T) {
