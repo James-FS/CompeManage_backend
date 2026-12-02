@@ -299,9 +299,11 @@ func buildAwardProjectRows(ctx context.Context, scope *UserAccessScope, year str
 	if year != "" {
 		q = q.Where("cd.year = ?", year)
 	}
-	if scope.RoleCode == "competition_manager" {
-		q = q.Where("EXISTS (SELECT 1 FROM award_members am WHERE am.award_id = awards.id AND am.delete_time IS NULL AND am.college = ?)", scope.College)
-	}
+	// 2026-12-02 修复：赛事负责人导出自己负责的赛事的**全部数据**（不限学生学院）。
+	// 旧逻辑按学生学院过滤，导致只能导出含本学院学生的项目。
+	// if scope.RoleCode == "competition_manager" {
+	// 	q = q.Where("EXISTS (SELECT 1 FROM award_members am WHERE am.award_id = awards.id AND am.delete_time IS NULL AND am.college = ?)", scope.College)
+	// }
 	var projects []struct {
 		ID                                                uint
 		ProjectName, AwardLevel, AwardCategory, AwardName string
@@ -398,9 +400,11 @@ func buildAwardStudentRows(ctx context.Context, scope *UserAccessScope, year str
 	if year != "" {
 		q = q.Where("cd.year = ?", year)
 	}
-	if scope.RoleCode == "competition_manager" {
-		q = q.Where("am.college = ?", scope.College)
-	}
+	// 2026-12-02 修复：赛事负责人导出自己负责的赛事的**全部数据**（不限学生学院）。
+	// 旧逻辑按学生学院过滤，导致只能导出本学院学生。
+	// if scope.RoleCode == "competition_manager" {
+	// 	q = q.Where("am.college = ?", scope.College)
+	// }
 	var list []struct {
 		StudentNumber, Name, College, Major, Remark, ProjectName, AwardLevel, AwardCategory, AwardName string
 		AwardTime                                                                                      *time.Time
