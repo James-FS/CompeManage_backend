@@ -879,6 +879,9 @@ func validateAwardRows(tx *gorm.DB, compID uint, input []AwardImportRow, require
 	// Resolve file duplicates only after student validation. A bad copy must not
 	// prevent a corrected copy from being imported, and cross-team claims must
 	// not depend on whichever row happened to appear first.
+	// 2026-12-02 修复：允许同一学生同赛事多项目（不同 project_name）。
+	// 旧逻辑按赛事维度拦截（一个学生只能在一个团队），导致多项目被拒。
+	// 新逻辑只标记同 project_name 多行为重复，不同 project_name 可录。
 	studentRows := map[uint][]int{}
 	for i, row := range result {
 		if row.Error == "" {
@@ -887,20 +890,9 @@ func validateAwardRows(tx *gorm.DB, compID uint, input []AwardImportRow, require
 	}
 	for _, indices := range studentRows {
 		first := result[indices[0]]
-		conflict := false
 		for _, i := range indices[1:] {
-			if database.AwardProjectKey(result[i].ProjectName) != database.AwardProjectKey(first.ProjectName) {
-				conflict = true
-			}
-		}
-		if conflict {
-			for _, i := range indices {
-				result[i].Error = "同一赛事中，每名学生只能申报一条获奖记录；文件内该学生出现在多个团队"
-				bad++
-			}
-		} else {
-			for _, i := range indices[1:] {
-				result[i].Duplicate = true
+			if database.AwardProjectKey(result[i].ProjectName) == database.AwardProjectKey(first.ProjectName) {
+				result[i].Duplicate = true  // 同 project_name 多行 → 重复
 			}
 		}
 	}
