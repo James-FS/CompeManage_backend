@@ -373,9 +373,11 @@ func TestValidateAwardRows_CrossTeamConflictInFile(t *testing.T) {
 
 	result, bad, err := validateAwardRows(database.DB, 1, rows, false)
 	assert.NoError(t, err)
-	assert.Equal(t, 2, bad)
-	assert.Contains(t, result[0].Error, "只能申报一条获奖记录")
-	assert.Contains(t, result[1].Error, "只能申报一条获奖记录")
+	// 2026-12-02 修复：同赛事多项目可录（不再拦截）。
+	// 旧逻辑按赛事维度拦截（一个学生只能在一个团队），导致多项目被拒。
+	assert.Equal(t, 0, bad)
+	assert.NotContains(t, result[0].Error, "只能申报一条获奖记录")
+	assert.NotContains(t, result[1].Error, "只能申报一条获奖记录")
 }
 
 func TestValidateAwardRows_OtherMembershipBlocked(t *testing.T) {
