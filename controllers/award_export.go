@@ -301,7 +301,7 @@ func buildAwardProjectRows(ctx context.Context, scope *UserAccessScope, year str
 	}
 	// 2026-12-02 方案A：按赛事筛选（一个赛事一个附件）
 	if compID != 0 {
-		q = q.Where("a.comp_id = ?", compID)
+		q = q.Where("awards.comp_id = ?", compID)
 	}
 	// 2026-12-02 修复：赛事负责人导出自己负责的赛事的**全部数据**（不限学生学院）。
 	// 旧逻辑按学生学院过滤，导致只能导出含本学院学生的项目。
@@ -403,6 +403,10 @@ func buildAwardStudentRows(ctx context.Context, scope *UserAccessScope, year str
 	q = applyAwardExportCompetitionScope(q, scope)
 	if year != "" {
 		q = q.Where("cd.year = ?", year)
+	}
+	// 2026-12-02 方案A：按赛事筛选（一个赛事一个附件）
+	if compID != 0 {
+		q = q.Where("a.comp_id = ?", compID)
 	}
 	// 2026-12-02 修复：赛事负责人导出自己负责的赛事的**全部数据**（不限学生学院）。
 	// 旧逻辑按学生学院过滤，导致只能导出本学院学生。
