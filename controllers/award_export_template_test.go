@@ -47,7 +47,7 @@ func TestAwardExportProjectParticipationMySQL(t *testing.T) {
 		awards[i].Status, awards[i].AwardCategory, awards[i].AwardName, awards[i].AdvisorInfo = "approved", "省级", "一等奖", "[]"
 	}
 	require.NoError(t, db.Create(&awards).Error)
-	rows, err := buildAwardProjectRows(context.Background(), &UserAccessScope{RoleCode: "school_admin"}, "2026")
+	rows, err := buildAwardProjectRows(context.Background(), &UserAccessScope{RoleCode: "school_admin"}, "2026", 0)
 	require.NoError(t, err)
 	labels := make(map[string]string)
 	for _, row := range rows[2026] {
