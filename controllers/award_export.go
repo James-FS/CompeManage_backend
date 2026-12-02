@@ -278,7 +278,7 @@ func awardExportWorkbook(c *gin.Context, kind, year, unit string, rowsByYear map
 // ExportAwardProjects 导出附件1：按奖项一行，教师及签章区留空供人工填写。
 // buildAwardProjectRows 查询并构造附件1数据行（按赛事年份分组）。
 // 上报学院 = 项目首个成员的提交学院，缺省回退赛事所属单位。
-func buildAwardProjectRows(ctx context.Context, scope *UserAccessScope, year string) (map[int][][]interface{}, error) {
+func buildAwardProjectRows(ctx context.Context, scope *UserAccessScope, year string, compID uint) (map[int][][]interface{}, error) {
 	managedCollege, err := collegeNameForAwardScope(database.DB.WithContext(ctx), scope)
 	if err != nil {
 		return nil, err
@@ -298,6 +298,10 @@ func buildAwardProjectRows(ctx context.Context, scope *UserAccessScope, year str
 	q = applyAwardExportCompetitionScope(q, scope)
 	if year != "" {
 		q = q.Where("cd.year = ?", year)
+	}
+	// 2026-12-02 方案A：按赛事筛选（一个赛事一个附件）
+	if compID != 0 {
+		q = q.Where("a.comp_id = ?", compID)
 	}
 	// 2026-12-02 修复：赛事负责人导出自己负责的赛事的**全部数据**（不限学生学院）。
 	// 旧逻辑按学生学院过滤，导致只能导出含本学院学生的项目。
@@ -383,7 +387,7 @@ func buildAwardProjectRows(ctx context.Context, scope *UserAccessScope, year str
 
 // buildAwardStudentRows 查询并构造附件2数据行（按赛事年份分组）。
 // 上报学院 = 成员提交学院，缺省回退赛事所属单位。
-func buildAwardStudentRows(ctx context.Context, scope *UserAccessScope, year string) (map[int][][]interface{}, error) {
+func buildAwardStudentRows(ctx context.Context, scope *UserAccessScope, year string, compID uint) (map[int][][]interface{}, error) {
 	managedCollege, err := collegeNameForAwardScope(database.DB.WithContext(ctx), scope)
 	if err != nil {
 		return nil, err
@@ -446,8 +450,19 @@ func ExportAwardProjects(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// 2026-12-02 方案A：按赛事筛选（一个赛事一个附件）
+	compIDStr := c.Query("comp_id")
+	compID := uint(0)
+	if compIDStr != "" {
+		id, err := strconv.ParseUint(compIDStr, 10, 32)
+		if err != nil || id == 0 {
+			utils.BadRequest(c, "赛事ID无效")
+			return
+		}
+		compID = uint(id)
+	}
 	unit := awardExportUnit(c, scope)
-	rows, err := buildAwardProjectRows(c.Request.Context(), scope, year)
+	rows, err := buildAwardProjectRows(c.Request.Context(), scope, year, compID)
 	if err != nil {
 		utils.InternalServerError(c, "查询获奖项目失败", err)
 		return
@@ -464,8 +479,19 @@ func ExportAwardStudents(c *gin.Context) {
 	if !ok {
 		return
 	}
+	// 2026-12-02 方案A：按赛事筛选（一个赛事一个附件）
+	compIDStr := c.Query("comp_id")
+	compID := uint(0)
+	if compIDStr != "" {
+		id, err := strconv.ParseUint(compIDStr, 10, 32)
+		if err != nil || id == 0 {
+			utils.BadRequest(c, "赛事ID无效")
+			return
+		}
+		compID = uint(id)
+	}
 	unit := awardExportUnit(c, scope)
-	rows, err := buildAwardStudentRows(c.Request.Context(), scope, year)
+	rows, err := buildAwardStudentRows(c.Request.Context(), scope, year, compID)
 	if err != nil {
 		utils.InternalServerError(c, "查询获奖学生失败", err)
 		return

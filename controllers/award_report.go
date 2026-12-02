@@ -30,12 +30,12 @@ func ExportAwardReport(c *gin.Context) {
 	unit := awardExportUnit(c, scope)
 	ctx := c.Request.Context()
 
-	projRows, err := buildAwardProjectRows(ctx, scope, year)
+	projRows, err := buildAwardProjectRows(ctx, scope, year, 0)
 	if err != nil {
 		utils.InternalServerError(c, "查询获奖项目失败", err)
 		return
 	}
-	stuRows, err := buildAwardStudentRows(ctx, scope, year)
+	stuRows, err := buildAwardStudentRows(ctx, scope, year, 0)
 	if err != nil {
 		utils.InternalServerError(c, "查询获奖学生失败", err)
 		return
