@@ -127,7 +127,8 @@ func TestNormalizeAwardName(t *testing.T) {
 		{in: "一等奖", want: "一等奖"},
 		{in: "国家级一等奖", want: "一等奖"},
 		{in: "  金  奖  ", want: "一等奖"},
-		{in: "特等奖", want: "一等奖"},
+		{in: "特等奖", want: "特等奖"},
+		{in: "特等", want: "特等奖"},
 		{in: "冠军", want: "一等奖"},
 		{in: "第一名", wantErr: "获奖等级必须"}, // 未在归一化白名单内
 		{in: "二等奖", want: "二等奖"},

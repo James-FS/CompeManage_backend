@@ -60,8 +60,10 @@ func filterCompetitionAwards(q *gorm.DB, c *gin.Context) *gorm.DB {
 	if level := c.Query("level"); level != "" {
 		var aliases []string
 		switch level {
+		case "特等奖", "特等":
+			aliases = []string{"特等"}
 		case "一等奖", "金奖", "冠军":
-			aliases = []string{"一等", "冠军", "金奖", "特等奖"}
+			aliases = []string{"一等", "冠军", "金奖"}
 		case "二等奖", "银奖", "亚军":
 			aliases = []string{"二等", "亚军", "银奖"}
 		case "三等奖", "铜奖", "季军":

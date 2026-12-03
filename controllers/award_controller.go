@@ -1642,7 +1642,7 @@ func validateStudentAwardDetails(kind, category, level string, date time.Time, m
 	if category != "国际级" && category != "国家级" && category != "省部级" && category != "省级" && category != "校级" {
 		return errors.New("请选择有效的获奖类别")
 	}
-	if level != "一等奖" && level != "二等奖" && level != "三等奖" {
+	if level != "特等奖" && level != "一等奖" && level != "二等奖" && level != "三等奖" {
 		return errors.New("请选择有效的获奖等级")
 	}
 	if date.IsZero() {

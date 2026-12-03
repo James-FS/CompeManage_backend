@@ -23,7 +23,7 @@ var awardImportHeaders = []string{"序号", "学号", "学生姓名", "所属单
 var awardTemplateHeaders = []string{"序号", "学号", "学生姓名", "所属单位", "所在专业", "参赛项目名称", "获奖时间（年/月）", "获奖类别", "获奖等级", "指导教师工号", "备注"}
 var awardTemplateNotes = []string{
 	"说明：1. 获奖类别：校级（也可填校赛）、省级、省部级、国家级、国际级；国际级统一保存为国家级。",
-	"2. 获奖等级：指一等奖、二等奖、三等奖，冠军（金奖）、特等奖等同于一等奖，亚军（银奖）等同于二等奖，季军（铜奖）等同于三等奖。如冠亚季军、金银铜奖从一等奖获奖者中决出，则按一等奖计算。",
+	"2. 获奖等级：指特等奖、一等奖、二等奖、三等奖，冠军（金奖）等同于一等奖，亚军（银奖）等同于二等奖，季军（铜奖）等同于三等奖。如冠亚季军、金银铜奖从一等奖获奖者中决出，则按一等奖计算。",
 	"3. 一行只能填写1个学生。学生须为我校全日制本科生（不含继续教育、二级学院），学号务必准确（否则影响奖励发放）。",
 	"4. 获奖时间填写 YYYY-MM 或 YYYY.MM；日期版模板中的 YYYY-MM-DD 也可导入并按月份保存。同一赛事内项目名称相同视为同一团队，类别、等级、时间必须一致。",
 	"5. 所属单位和专业需填写完整名称。",
@@ -357,7 +357,11 @@ func normalizeAwardCategory(category string) (string, error) {
 
 func normalizeAwardName(name string) (string, error) {
 	name = strings.NewReplacer(" ", "", "\t", "", "\u3000", "", "（", "(", "）", ")").Replace(strings.TrimSpace(name))
-	if strings.Contains(name, "一等奖") || strings.Contains(name, "一等") || strings.Contains(name, "冠军") || strings.Contains(name, "金奖") || strings.Contains(name, "特等奖") {
+	// 2026-12-04 需求：新增"特等奖"为独立获奖等级（不再并入一等奖）。
+	if strings.Contains(name, "特等奖") || strings.Contains(name, "特等") {
+		return "特等奖", nil
+	}
+	if strings.Contains(name, "一等奖") || strings.Contains(name, "一等") || strings.Contains(name, "冠军") || strings.Contains(name, "金奖") {
 		return "一等奖", nil
 	}
 	if strings.Contains(name, "二等奖") || strings.Contains(name, "二等") || strings.Contains(name, "亚军") || strings.Contains(name, "银奖") {
@@ -366,7 +370,7 @@ func normalizeAwardName(name string) (string, error) {
 	if strings.Contains(name, "三等奖") || strings.Contains(name, "三等") || strings.Contains(name, "季军") || strings.Contains(name, "铜奖") {
 		return "三等奖", nil
 	}
-	return "", errors.New("获奖等级必须为一等奖、二等奖或三等奖；冠军（金奖）、特等奖按一等奖，亚军（银奖）按二等奖，季军（铜奖）按三等奖")
+	return "", errors.New("获奖等级必须为特等奖、一等奖、二等奖或三等奖；冠军（金奖）按一等奖，亚军（银奖）按二等奖，季军（铜奖）按三等奖")
 }
 
 func parseAwardImportDate(value string) (time.Time, error) {
