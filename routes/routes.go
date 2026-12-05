@@ -240,6 +240,7 @@ func SetupRoutes(r *gin.Engine) {
 		award.GET("/:id/changes", controllers.GetAwardChanges)
 		award.GET("/advisor/:id", middleware.RequirePermission("award:advisor:list"), controllers.GetAdvisorAwardDetail)
 		award.PUT("/advisor/:id", middleware.RequirePermission("award:advisor:update"), controllers.UpdateAdvisorAward)
+		award.GET("/attachments/download", middleware.RequirePermission("award:comp:list"), controllers.DownloadAwardAttachments)
 		award.GET("/list",
 			middleware.RequirePermission("award:list"),
 			controllers.GetAwardCompList)

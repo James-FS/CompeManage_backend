@@ -530,7 +530,7 @@ func canAccessAwardProof(ctx context.Context, uid uint, scope *UserAccessScope, 
 	q := database.DB.WithContext(ctx).Model(&models.Award{}).
 		Joins("JOIN comp_directories cd ON cd.id = awards.comp_id AND cd.delete_time IS NULL").
 		Where("(awards.proof_url IN ? OR JSON_CONTAINS(awards.proof_urls, JSON_QUOTE(?)) OR JSON_CONTAINS(awards.proof_urls, JSON_QUOTE(?)))", []string{url, record.StoragePath}, url, record.StoragePath)
-	if scope.IsCollegeAdmin() {
+	if scope.IsSchoolAdmin() || scope.IsCollegeAdmin() {
 		q = applyCompetitionScope(q, scope, "cd")
 	} else {
 		advisorRole := scope != nil && (scope.RoleCode == "teacher" || scope.RoleCode == "competition_manager")
